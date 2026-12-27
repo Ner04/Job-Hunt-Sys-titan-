@@ -1,0 +1,58 @@
+{
+ "maxYears": 2,
+ "titleAllow": [
+  "engineer",
+  "developer",
+  "sde",
+  "swe"
+ ],
+ "titleBlock": [
+  "intern",
+  "internship",
+  "staff",
+  "principal",
+  "director",
+  "manager",
+  "architect",
+  "frontend",
+  "front-end",
+  "front end",
+  "android",
+  "ios",
+  "qa",
+  "test",
+  "sdet",
+  "sales",
+  "support",
+  "solutions",
+  "customer",
+  "hardware",
+  "mechanical",
+  "electrical",
+  "network",
+  "security",
+  "data scientist",
+  "designer"
+ ],
+ "locations": [
+  "india"
+ ],
+ "keywords": {},
+ "dailySearch": true,
+ "dailyTime": "09:00",
+ "myYears": 0,
+ "reminders": true,
+ "report": true,
+ "reportTime": "21:00",
+ "reportEmail": false,
+ "ignoreSenders": [
+  "workr.club",
+  "lldcoding.com",
+  "medium.com",
+  "joblet.ai",
+  "hiredue.com",
+  "ambitionbox.com",
+  "mycareernet.co",
+  "subscriptions@razorpay.com"
+ ]
+}

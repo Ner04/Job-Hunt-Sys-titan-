@@ -1,0 +1,327 @@
+package app.jobhunt;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.SQLException;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+/** Serves the dashboard to this computer only, and only to the browser that signed in. */
+public final class Web {
+    private static final Map<String, String> TYPES = Map.of("html", "text/html; charset=utf-8", "js", "text/javascript; charset=utf-8", "css", "text/css; charset=utf-8", "woff2", "font/woff2", "svg", "image/svg+xml");
+    private static final int MAX_BODY = 5_000_000;
+    private static final String COOKIE = "jobhunt";
+    private final ObjectMapper json = new ObjectMapper();
+    private final Account account;
+    private final Path data;
+    private final Workspace.Notifier notifier;
+    private final Runnable quit;
+    private final int port;
+    private volatile Workspace work;
+    private final Google google;
+    private volatile JsonNode info, update;
+
+    Web(Account account, Path data, Workspace.Notifier notifier, int port, Runnable quit) throws IOException, SQLException {
+        this.account = account; this.data = data; this.notifier = notifier; this.port = port; this.quit = quit;
+        google = new Google(port);
+        var server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 0);
+        openWorkspace(); // searches and reminders carry on after a restart, before the window is even opened
+        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        server.createContext("/", this::handle);
+        server.start();
+        var renew = Executors.newSingleThreadScheduledExecutor(r -> { var t = new Thread(r, "session"); t.setDaemon(true); return t; });
+        renew.scheduleWithFixedDelay(() -> { info(); update = account.info("/v1/update"); }, 0, 60, TimeUnit.MINUTES);
+        renew.scheduleWithFixedDelay(() -> { if (work != null && !account.renew()) close(); }, 1, 60, TimeUnit.MINUTES);
+    }
+
+    /** Settings that the account server shares. Asked for again until it answers. */
+    private JsonNode info() {
+        if (info == null || info.isEmpty()) info = account.info("/v1/config");
+        return info;
+    }
+
+    private Google.Client googleClient() {
+        JsonNode g = info().path("google");
+        return g.hasNonNull("id") ? new Google.Client(g.get("id").asText(), g.get("secret").asText()) : null;
+    }
+
+    /** The newer version on offer, or null. Only https links are passed on. */
+    private Map<String, Object> newer() {
+        JsonNode u = update;
+        if (u == null) return null;
+        String os = System.getProperty("os.name").toLowerCase().contains("win") ? "windows" : System.getProperty("os.arch").equals("aarch64") ? "mac-arm" : "mac-intel", url = u.path(os).asText();
+        if (!url.startsWith("https://") || !Main.isNewer(u.path("version").asText(), Main.VERSION)) return null;
+        return Map.of("version", u.path("version").asText(), "url", url, "notes", u.path("notes").asText());
+    }
+
+    private synchronized void openWorkspace() throws IOException, SQLException {
+        close();
+        var user = account.user();
+        if (user != null) work = new Workspace(data, user.id(), notifier, this::googleClient);
+    }
+
+    synchronized void close() {
+        if (work != null) work.close();
+        work = null;
+    }
+
+    private void handle(HttpExchange x) throws IOException {
+        try (x) {
+            Object out;
+            int code = 200;
+            try {
+                if (!allowed(x)) { send(x, 403, Map.of("error", "Not allowed")); return; }
+                String path = x.getRequestURI().getPath();
+                if (path.equals("/oauth/google")) { googleBack(x); return; }
+                if (path.equals("/")) { page(x, "index.html"); return; }
+                if (path.matches("/assets/[\\w-][\\w.-]*")) { page(x, path.substring(1)); return; }
+                out = api(x);
+                if (out == null) { code = 404; out = Map.of("error", "Not found"); }
+            } catch (Account.Refused e) {
+                code = e.status; out = Map.of("error", e.getMessage(), "code", e.code);
+            } catch (Store.Duplicate e) {
+                code = 409; out = Map.of("error", e.getMessage());
+            } catch (JsonProcessingException e) {
+                code = 400; out = Map.of("error", "The app sent something it should not have.");
+            } catch (IllegalArgumentException e) {
+                code = 400; out = Map.of("error", String.valueOf(e.getMessage()));
+            } catch (Exception e) {
+                e.printStackTrace();
+                code = 500; out = Map.of("error", "Something went wrong. Details are in app.log.");
+            }
+            send(x, code, out);
+        }
+    }
+
+    /** Any website can send requests to 127.0.0.1, so accept only our own page. */
+    private boolean allowed(HttpExchange x) {
+        String host = x.getRequestHeaders().getFirst("Host"), origin = x.getRequestHeaders().getFirst("Origin");
+        if (!("127.0.0.1:" + port).equals(host)) return false;
+        if (origin != null && !origin.equals("http://127.0.0.1:" + port)) return false;
+        return x.getRequestMethod().equals("GET") || "1".equals(x.getRequestHeaders().getFirst("X-JobHunt"));
+    }
+
+    private Object api(HttpExchange x) throws Exception {
+        String path = x.getRequestURI().getPath();
+        var query = query(x.getRequestURI().getRawQuery());
+        if (path.equals("/api/ping")) return Map.of("app", "jobhunt");
+        if (path.startsWith("/api/auth/")) return auth(x, path.substring(10));
+        Workspace w = work;
+        if (w == null || !account.knows(cookie(x))) throw new Account.Refused(401, "signed_out", "Please sign in.");
+        Store store = w.store;
+        Finder finder = w.finder;
+        switch (x.getRequestMethod() + " " + path.replaceAll("\\d+", "#")) {
+            case "GET /api/state": {
+                var m = new LinkedHashMap<>(store.counts());
+                m.put("progress", finder.progress());
+                m.put("lastSearch", store.get("last_search"));
+                m.put("statuses", Store.STATUSES);
+                m.put("channels", Store.CHANNELS);
+                m.put("gmail", w.gmail.status());
+                m.put("user", account.user());
+                m.put("setup", store.needsSetup());
+                m.put("profile", store.profile() != null);
+                m.put("version", Main.VERSION);
+                m.put("update", newer());
+                m.put("autostart", Autostart.possible() ? Autostart.on() : null);
+                m.put("google", info != null && info.path("google").hasNonNull("id"));
+                return m;
+            }
+            case "POST /api/autostart": Autostart.set(json.readTree(body(x)).path("on").asBoolean()); return Map.of("ok", true);
+            case "GET /api/profile": { var m = new LinkedHashMap<String, Object>(); m.put("profile", store.profile()); return m; }
+            case "PUT /api/profile": store.saveProfile(json.readValue(body(x), Profile.class)); return Map.of("ok", true);
+            case "POST /api/profile/check": json.readValue(body(x), Profile.class).checked(); return Map.of("ok", true);
+            case "POST /api/resume": {
+                byte[] file = bytes(x);
+                var source = Resume.open(file);
+                boolean pdf = file[0] == '%';
+                // Kept beside the tracker, for this person only. Only the newest one is kept.
+                Files.write(w.dir.resolve(pdf ? "resume.pdf" : "resume.docx"), file);
+                Files.deleteIfExists(w.dir.resolve(pdf ? "resume.docx" : "resume.pdf"));
+                store.put("resume_text", source.text());
+                return Resume.read(source, YearMonth.now());
+            }
+            case "GET /api/export": return Map.of("csv", store.exportCsv());
+            case "GET /api/problem": return Map.of("details", Problem.details(data.resolve("app.log"), Main.VERSION));
+            case "POST /api/problem": account.send("/v1/feedback", json.readTree(body(x))); return Map.of("ok", true);
+            case "POST /api/gmail/google": {
+                var c = googleClient();
+                if (c == null) throw new IllegalArgumentException("Google sign-in is not available right now. Use an app password instead.");
+                return Map.of("url", google.start(c));
+            }
+            case "GET /api/jobs": return store.jobs(query.getOrDefault("view", "matches"), query.getOrDefault("q", ""));
+            case "GET /api/jobs/#": return store.job(id(path));
+            case "POST /api/jobs/#": {
+                JsonNode b = json.readTree(body(x));
+                store.mark(id(path), b.path("status").asText(), b.hasNonNull("notes") ? b.get("notes").asText() : null, b.path("channel").asText(null), b.path("force").asBoolean());
+                return store.job(id(path));
+            }
+            case "POST /api/jobs": {
+                Map<String, String> f = json.readValue(body(x), new TypeReference<>() {});
+                return Map.of("id", store.add(f, "true".equals(f.get("force"))));
+            }
+            case "POST /api/import": return store.importCsv(body(x));
+            case "POST /api/search": return Map.of("started", finder.search());
+            case "GET /api/boards": return store.boards();
+            case "POST /api/boards": {
+                JsonNode b = json.readTree(body(x));
+                List<String> names = new ArrayList<>();
+                if (b.path("starter").asBoolean()) {
+                    try (var in = Web.class.getResourceAsStream("/companies.txt")) { names.addAll(new String(in.readAllBytes(), StandardCharsets.UTF_8).lines().toList()); }
+                } else b.path("names").forEach(n -> names.add(n.asText()));
+                return Map.of("started", finder.addCompanies(names));
+            }
+            case "DELETE /api/boards": store.removeBoard(query.get("source"), query.get("board")); return Map.of("ok", true);
+            case "GET /api/settings": return store.settings();
+            case "PUT /api/settings": store.saveSettings(json.readValue(body(x), Settings.class)); return store.settings();
+            case "GET /api/today": {
+                var m = new LinkedHashMap<String, Object>();
+                m.put("activity", store.activity(LocalDate.now().atStartOfDay().toString()));
+                m.put("tasks", store.tasks());
+                m.put("matches", store.jobs("matches", "").stream().filter(j -> !"long".equals(j.get("fit"))).limit(5).toList());
+                return m;
+            }
+            case "GET /api/tasks": return store.tasks();
+            case "POST /api/tasks": {
+                JsonNode b = json.readTree(body(x));
+                store.addTask(b.path("title").asText(), b.path("kind").asText("other"), b.path("due").asText(null), b.hasNonNull("job") ? b.get("job").asLong() : null);
+                return store.tasks();
+            }
+            case "POST /api/tasks/#": {
+                JsonNode b = json.readTree(body(x));
+                store.changeTask(id(path), b.has("done") ? b.get("done").asBoolean() : null, b.has("due"), b.path("due").asText(null));
+                return store.tasks();
+            }
+            case "DELETE /api/tasks/#": store.removeTask(id(path)); return store.tasks();
+            case "GET /api/inbox": return store.inbox();
+            case "POST /api/inbox": return Map.of("added", store.addAllFromMail());
+            case "POST /api/inbox/#": { JsonNode b = json.readTree(body(x)); store.handleMail(id(path), b.path("action").asText(), b.path("title").asText(null)); return Map.of("ok", true); }
+            case "POST /api/recruiters/search", "POST /api/recruiters/show", "POST /api/recruiters/wrong", "POST /api/recruiters/interest":
+                return account.ask("/v1" + path.substring(4), json.readTree(body(x)));
+            case "GET /api/insights": return store.insights();
+            case "POST /api/gmail": { JsonNode b = json.readTree(body(x)); w.gmail.connect(b.path("email").asText(), b.path("password").asText()); return w.gmail.status(); }
+            case "POST /api/gmail/sync": w.gmail.sync(); return w.gmail.status();
+            case "DELETE /api/gmail": w.gmail.disconnect(); return w.gmail.status();
+            case "DELETE /api/account": {
+                JsonNode b = json.readTree(body(x));
+                account.delete(b.path("password").asText());
+                w.gmail.disconnect();
+                close();
+                try (var files = Files.walk(w.dir)) { for (Path p : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p); }
+                return Map.of("ok", true);
+            }
+            case "POST /api/quit": Thread.ofPlatform().start(() -> { try { Thread.sleep(300); } catch (InterruptedException ignored) { } quit.run(); }); return Map.of("ok", true);
+            default: return null;
+        }
+    }
+
+    /** Where Google sends the person back to. The one-time state inside Google.finish stands in for the cookie. */
+    private void googleBack(HttpExchange x) throws IOException {
+        String text;
+        try {
+            var granted = google.finish(query(x.getRequestURI().getRawQuery()));
+            Workspace w = work;
+            if (w == null) throw new IllegalArgumentException("Sign in to jobHunt first, then connect Gmail.");
+            w.gmail.connect(granted);
+            text = "Gmail is connected. You can close this tab and go back to jobHunt.";
+        } catch (IllegalArgumentException e) { text = e.getMessage(); }
+        catch (IOException | SQLException e) { e.printStackTrace(); text = "Gmail could not be connected. Go back to jobHunt and try again."; }
+        write(x, 200, "text/html; charset=utf-8", ("<!doctype html><meta charset=utf-8><title>jobHunt</title><h1>jobHunt</h1><p>" + text + "</p>").getBytes(StandardCharsets.UTF_8));
+    }
+
+    private Object auth(HttpExchange x, String step) throws Exception {
+        if (x.getRequestMethod().equals("GET") && step.equals("info")) return Map.of("server", account.server());
+        if (x.getRequestMethod().equals("GET") && step.equals("me")) {
+            var m = new LinkedHashMap<String, Object>();
+            m.put("user", work != null && account.knows(cookie(x)) ? account.user() : null);
+            return m;
+        }
+        if (!x.getRequestMethod().equals("POST")) return null;
+        if (step.equals("logout")) {
+            if (!account.knows(cookie(x))) return Map.of("ok", true);
+            close();
+            account.signOut();
+            setCookie(x, "", 0);
+            return Map.of("ok", true);
+        }
+        var out = account.step(step, json.readTree(body(x)));
+        if (out.has("cookie")) {
+            setCookie(x, out.remove("cookie").asText(), 30 * 24 * 3600);
+            openWorkspace();
+        }
+        return out;
+    }
+
+    private static void setCookie(HttpExchange x, String value, int seconds) {
+        x.getResponseHeaders().set("Set-Cookie", COOKIE + "=" + value + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" + seconds);
+    }
+
+    private static String cookie(HttpExchange x) {
+        String all = x.getRequestHeaders().getFirst("Cookie");
+        if (all != null) for (String c : all.split(";\\s*")) if (c.startsWith(COOKIE + "=")) return c.substring(COOKIE.length() + 1);
+        return null;
+    }
+
+    private static long id(String path) {
+        try { return Long.parseLong(path.substring(path.lastIndexOf('/') + 1)); }
+        catch (NumberFormatException e) { throw new IllegalArgumentException("Unknown job."); }
+    }
+
+    private static Map<String, String> query(String raw) {
+        var m = new LinkedHashMap<String, String>();
+        if (raw != null) for (String p : raw.split("&")) {
+            String[] kv = p.split("=", 2);
+            m.put(kv[0], kv.length < 2 ? "" : URLDecoder.decode(kv[1], StandardCharsets.UTF_8));
+        }
+        return m;
+    }
+
+    private static String body(HttpExchange x) throws IOException {
+        return new String(bytes(x), StandardCharsets.UTF_8);
+    }
+
+    private static byte[] bytes(HttpExchange x) throws IOException {
+        byte[] b = x.getRequestBody().readNBytes(MAX_BODY + 1);
+        if (b.length > MAX_BODY) throw new IllegalArgumentException("That is too large (5 MB at most).");
+        return b;
+    }
+
+    private void page(HttpExchange x, String file) throws IOException {
+        try (var in = Web.class.getResourceAsStream("/web/" + file)) {
+            if (in == null) { send(x, 404, Map.of("error", "Not found")); return; }
+            write(x, 200, TYPES.get(file.substring(file.lastIndexOf('.') + 1)), in.readAllBytes());
+        }
+    }
+
+    private void send(HttpExchange x, int code, Object out) throws IOException {
+        write(x, code, "application/json; charset=utf-8", json.writeValueAsBytes(out));
+    }
+
+    private void write(HttpExchange x, int code, String type, byte[] bytes) throws IOException {
+        var h = x.getResponseHeaders();
+        h.set("Content-Type", type);
+        h.set("Cache-Control", "no-store");
+        h.set("X-Content-Type-Options", "nosniff");
+        h.set("Content-Security-Policy", "default-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+        x.sendResponseHeaders(code, bytes.length);
+        x.getResponseBody().write(bytes);
+    }
+}

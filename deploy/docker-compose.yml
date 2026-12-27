@@ -1,0 +1,17 @@
+services:
+  accounts:
+    build: ../server
+    restart: unless-stopped
+    env_file: server.env
+    volumes: ["accounts:/data"]
+  web:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN, such as accounts.example.com}
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy:/data"]
+    depends_on: [accounts]
+volumes:
+  accounts:
+  caddy:

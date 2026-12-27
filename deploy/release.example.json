@@ -1,0 +1,7 @@
+{
+  "version": "1.0.1",
+  "notes": "Fixes missed interview emails.",
+  "mac-arm": "https://example.com/jobHunt-1.0.1-arm.dmg",
+  "mac-intel": "https://example.com/jobHunt-1.0.1-intel.dmg",
+  "windows": "https://example.com/jobHunt-1.0.1.exe"
+}

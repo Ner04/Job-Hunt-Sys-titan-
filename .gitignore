@@ -1,0 +1,9 @@
+.env
+node_modules/
+target/
+desktop/dist/
+server-data/
+.DS_Store
+deploy/server.env
+deploy/release.json
+.idea/

@@ -1,0 +1,65 @@
+name: Installers
+on:
+  workflow_dispatch:
+    inputs:
+      version: { description: "Version, such as 1.0.1", required: true, default: "1.0.0" }
+permissions:
+  contents: read
+env:
+  JOBHUNT_SERVER: ${{ vars.JOBHUNT_SERVER }}
+  APP_VERSION: ${{ inputs.version }}
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    env:
+      CERT: ${{ secrets.MAC_CERT_P12 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21", cache: maven }
+      - name: Load the signing certificate
+        if: env.CERT != ''
+        env:
+          CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+        run: |
+          PASS=$(uuidgen); CHAIN="$RUNNER_TEMP/sign.keychain-db"
+          echo "$CERT" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$PASS" "$CHAIN"
+          security unlock-keychain -p "$PASS" "$CHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -k "$CHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$PASS" "$CHAIN" > /dev/null
+          security list-keychains -d user -s "$CHAIN" login.keychain-db
+          rm "$RUNNER_TEMP/cert.p12"
+      - run: ./desktop/package-mac.sh
+        env:
+          MAC_SIGN_IDENTITY: ${{ secrets.MAC_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.os }}", path: desktop/dist/*, if-no-files-found: error }
+  windows:
+    runs-on: windows-2022
+    env:
+      CERT: ${{ secrets.WIN_CERT_PFX }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21", cache: maven }
+      - name: Load the signing certificate
+        if: env.CERT != ''
+        shell: pwsh
+        run: |
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\cert.pfx", [Convert]::FromBase64String($env:CERT))
+          "WIN_CERT_FILE=$env:RUNNER_TEMP\cert.pfx" >> $env:GITHUB_ENV
+          (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Select-Object -Last 1).DirectoryName >> $env:GITHUB_PATH
+      - run: .\desktop\package-windows.bat
+        shell: cmd
+        env:
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: desktop/dist/*, if-no-files-found: error }
