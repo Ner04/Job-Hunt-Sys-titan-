@@ -39,18 +39,54 @@ Send application** for that one job. Only a "thank you" page from the company co
 - It fills in **Greenhouse** forms. For Lever and Ashby jobs, open the job page, apply there and press *I applied*.
 - It never answers a "prove you are human" check. It stops and asks you to do that part in the browser window.
 - Salary, personal questions, long answers and questions about one company are asked every time.
-- The code: `Applier` runs the queue, `Form` decides the answers and types them in, `Browser` drives the window.
+- The code is in `desktop/.../applying/`: `Applier` runs the queue, `Question` decides the answers, `GreenhouseForm` types them in
+  and `Browser` drives the window.
 
-## The parts
+## Folder structure
 
-| Folder | What it is |
-|---|---|
-| `server/` | Accounts (sign-up, email codes, login, tokens) and the recruiter contacts. Runs on a small server later; on your Mac for now |
-| `desktop/` | The app: job search, tracker, Gmail, reminders, reports. Runs on each person's computer |
-| `deploy/` | Files and steps for putting the server online |
-| `web/` | The screens, in React and TypeScript. `npm install && npm run build` puts them into `desktop/` |
+There are two programs and one set of screens. Each feature has its own folder, with the same name in every part.
 
-After changing anything in `web/`, build it and run `./run.sh` again. The built screens are already included,
+```
+jobhunt/
+├── server/                  runs online, shared by everyone (on your Mac for now)
+│   └── app/jobhunt/server/
+│       ├── account/         sign up, login, email codes, Google, tokens
+│       ├── recruiters/      recruiter contacts and monthly limits
+│       ├── notification/    emails we send
+│       ├── database/        the connection and backups
+│       ├── common/          settings from .env, errors, rate limits
+│       └── Main.java        start-up and the list of web addresses
+│
+├── desktop/                 runs on each person's computer
+│   └── app/jobhunt/
+│       ├── applying/        the run and the browser window
+│       │   └── forms/       questions, answers and Greenhouse forms
+│       ├── jobs/            job boards, search, matching, companies
+│       ├── tracker/         applications, history, CSV, what works
+│       ├── profile/         resume reading, details, saved answers
+│       ├── mail/            Gmail, email rules, the inbox
+│       ├── notification/    alerts, reminders, daily report
+│       ├── account/         sign-in on this computer, stored keys
+│       ├── database/        the connection, every table, backups
+│       ├── common/          the person's settings
+│       └── app/             start-up, the local web API
+│
+├── web/src/                 the screens, in React and TypeScript
+│   ├── features/            applying, jobs, tracker, profile, mail, notification,
+│   │                        account, recruiters, today, settings
+│   ├── shared/              API calls, types, buttons and cards
+│   └── styles/              colours and layout
+│
+├── deploy/                  files and steps for putting the server online
+└── docs/                    architecture drawing, folder rules
+```
+
+The Java code sits under `src/main/java` in `server/` and `desktop/`, and its tests are in the same folders under `src/test/java`.
+`docs/folders.md` has the rules, and says where new things such as payment go.
+
+## Changing the screens
+
+After changing anything in `web/`, run `npm install && npm run build` there and run `./run.sh` again. The built screens are already included,
 so you only need Node to change them. For live changes, keep `./run.sh` going and use `npm run dev`.
 
 ## How sign-in works
@@ -78,9 +114,9 @@ so you only need Node to change them. For live changes, keep `./run.sh` going an
 
 ## First sign-in
 
-1. **About you:** resume (PDF or .docx) and LinkedIn, GitHub and portfolio links.
-2. **Is this right?** What the resume said, to check and correct.
-3. **Which jobs:** role, years, skills and places, suggested from the resume.
+1. **Your resume:** a PDF or .docx file, or fill in the details by hand.
+2. **Your details:** what the resume said, to check and correct: contact, links, work, education and skills.
+3. **Jobs to find:** kind of work, years, salary, type of company, industry and places.
 
 `Resume` reads the file on the person's own computer, with rules and no AI. The links are saved, not opened.
 Everything can be changed later under Profile and Settings.

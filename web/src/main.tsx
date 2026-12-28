@@ -1,25 +1,41 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Bell, Briefcase, Building2, ChartNoAxesColumn, Contact, Inbox as InboxIcon, Search, Settings2, Sun } from 'lucide-react';
-import '@fontsource-variable/unbounded';
 import '@fontsource-variable/onest';
-import './style.css';
-import { get, post, signedOut, type Apply, type State, type User } from './api';
-import { CheckAnswers, SavedAnswers } from './Answers';
-import { Auth } from './Auth';
-import { Chat, readySound, useBell } from './Chat';
-import { Applications, JobPage, Matches } from './Jobs';
-import { Companies, Inbox, Insights, Reminders, SettingsPage, Today } from './Pages';
-import { ProfilePage } from './Profile';
-import { Recruiters } from './Recruiters';
-import { JobsPage, Setup } from './Setup';
-import { Badge, Dialog, Logo, ShellContext, type Shell } from './ui';
+import '@fontsource-variable/unbounded';
+import { Bell, Briefcase, Building2, ChartNoAxesColumn, Contact, Inbox as InboxIcon, Search, Settings2, Sun } from 'lucide-react';
+import { Auth } from './features/account/Auth';
+import { Setup } from './features/account/Setup';
+import { Chat } from './features/applying/Chat';
+import { CheckAnswers } from './features/applying/CheckAnswers';
+import { readySound, useBell } from './features/applying/bell';
+import { Companies } from './features/jobs/Companies';
+import { JobPage } from './features/jobs/JobPage';
+import { JobsPage } from './features/jobs/JobsToFind';
+import { Matches } from './features/jobs/Matches';
+import { Inbox } from './features/mail/Inbox';
+import { Reminders } from './features/notification/Reminders';
+import { ProfilePage } from './features/profile/ProfilePage';
+import { SavedAnswers } from './features/profile/SavedAnswers';
+import { Recruiters } from './features/recruiters/Recruiters';
+import { SettingsPage } from './features/settings/SettingsPage';
+import { Today } from './features/today/Today';
+import { Applications } from './features/tracker/Applications';
+import { Insights } from './features/tracker/WhatWorks';
+import { get, post, signedOut } from './shared/api';
+import { type Shell, ShellContext } from './shared/shell';
+import { type Apply, type State, type User } from './shared/types';
+import { Badge, Dialog, Logo } from './shared/ui';
+import './styles/index.css';
 
 const NAV = [['today', 'Today', Sun], ['matches', 'Matches', Search], ['applications', 'Applications', Briefcase], ['inbox', 'Inbox', InboxIcon], ['reminders', 'Reminders', Bell], ['insights', 'What works', ChartNoAxesColumn], ['companies', 'Companies', Building2], ['recruiters', 'Recruiters', Contact], ['settings', 'Settings', Settings2]] as const;
+
 /** Pages without a menu entry, and the entry they belong to. */
 const UNDER: Record<string, string> = { check: 'today', answers: 'profile', profile: 'profile', jobs: 'settings', job: 'matches' };
+
 const here = () => { const h = location.hash.slice(1), name = h.split('/')[0]; return NAV.some(n => n[0] === name) || UNDER[name] ? h : 'today'; };
+
 const IDLE: Apply = { on: false, paused: false, wait: '', at: 0, total: 0, sent: 0, kept: 0, version: -1, help: '', log: [], answers: [] };
+
 const pref = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } }, keep = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* only a preference */ } };
 
 function App() {
