@@ -219,6 +219,7 @@ final class Resume {
 
     private static List<Profile.Work> work(List<String> lines) {
         var out = new ArrayList<Profile.Work>();
+        var starts = new ArrayList<int[]>();
         int used = -1; // last line that already belongs to a job
         for (int i = 0; i < lines.size(); i++) {
             var m = RANGE.matcher(lines.get(i));
@@ -229,7 +230,21 @@ final class Resume {
             if (!complete(pieces) && i + 1 < lines.size() && headline(lines.get(i + 1)) && !RANGE.matcher(lines.get(i + 1)).find()) { pieces.addAll(pieces(lines.get(i + 1))); used = i + 1; }
             else used = i;
             String title = pieces.stream().filter(x -> TITLE.matcher(x).find()).findFirst().orElse(""), company = pieces.stream().filter(x -> !x.equals(title)).findFirst().orElse("");
+            starts.add(new int[] {i, used});
             out.add(new Profile.Work(company, title, month(m.group(1), false), month(m.group(2), true)));
+        }
+        // The points under each job, up to the lines that introduce the next one.
+        for (int k = 0; k < out.size(); k++) {
+            int end = k + 1 < out.size() ? starts.get(k + 1)[0] : lines.size();
+            var about = new ArrayList<String>();
+            for (int i = Math.max(starts.get(k)[0], starts.get(k)[1]) + 1; i < end; i++) {
+                String l = lines.get(i);
+                if (BULLET.matcher(l).find()) about.add(BULLET.matcher(l).replaceFirst(""));
+                else if (!about.isEmpty() && (Character.isLowerCase(l.charAt(0)) || !headline(l))) about.set(about.size() - 1, about.getLast() + " " + l);
+                else if (about.isEmpty() && !headline(l)) about.add(l);
+            }
+            var w = out.get(k);
+            out.set(k, new Profile.Work(w.company(), w.title(), w.from(), w.to(), w.now(), String.join("\n", about)));
         }
         return out;
     }
@@ -292,6 +307,9 @@ final class Resume {
         return out;
     }
 
+    /** Every skill this text names, in the spelling used everywhere else. */
+    static List<String> named(String text) { return skills(List.of(), text); }
+
     private static List<String> skills(List<String> section, String all) {
         String listed = String.join("\n", section);
         var out = new LinkedHashSet<String>();
@@ -301,7 +319,7 @@ final class Resume {
                 // "Go" is also an everyday word, so it counts only in the skills list and with its capital.
                 if (s[0].equals("Go") && !Matcher.has("golang", where)) { var g = Pattern.compile("\\bGo\\b").matcher(listed); if (g.find()) at.putIfAbsent(g.start() * 200, "Go"); continue; }
                 int i = Integer.MAX_VALUE;
-                for (int k = 0; k < s.length; k++) if (k != 1) { var m = Pattern.compile("(?<![\\w.])" + Pattern.quote(s[k]) + "(?!\\w)", Pattern.CASE_INSENSITIVE).matcher(where); if (m.find()) i = Math.min(i, m.start()); }
+                for (int k = 0; k < s.length; k++) if (k != 1) { var m = Pattern.compile("(?<![\\w.])" + Pattern.quote(s[k]) + "(?!\\w)" + (s[k].equals("Spring") ? "(?! ?(boot|security))" : ""), Pattern.CASE_INSENSITIVE).matcher(where); if (m.find()) i = Math.min(i, m.start()); }
                 if (i != Integer.MAX_VALUE) { int key = i * 200; while (at.containsKey(key)) key++; at.put(key, s[0]); }
             }
             out.addAll(at.values());

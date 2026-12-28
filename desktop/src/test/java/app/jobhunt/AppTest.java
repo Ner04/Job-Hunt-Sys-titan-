@@ -14,7 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class AppTest {
-    private static final Settings RULES = new Settings(5, 4.0, List.of("engineer", "developer"), List.of("staff", "intern"), List.of("india", "pune"), Map.of("java", 4, "sql", 1), true, "09:00", null, null, null, null, null);
+    private static final Settings RULES = new Settings(5, 4.0, List.of("engineer", "developer"), List.of("staff", "intern"), List.of("india", "pune"), Map.of("java", 4, "sql", 1), true, "09:00", null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
     @TempDir Path dir;
     private Store store;
 

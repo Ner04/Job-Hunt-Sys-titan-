@@ -66,11 +66,11 @@ final class Keys {
         Files.writeString(file, text, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
     }
 
-    String accessToken(String userId, String email, String name) {
+    String accessToken(String userId, String email, String name, boolean password) {
         try {
             long now = Instant.now().getEpochSecond();
             var claims = new LinkedHashMap<String, Object>();
-            claims.put("iss", ISSUER); claims.put("sub", userId); claims.put("email", email); claims.put("name", name);
+            claims.put("iss", ISSUER); claims.put("sub", userId); claims.put("email", email); claims.put("name", name); claims.put("password", password);
             claims.put("iat", now); claims.put("exp", now + ACCESS_SECONDS);
             String body = B64.encodeToString(JSON.writeValueAsBytes(Map.of("alg", "ES256", "typ", "JWT", "kid", kid))) + "." + B64.encodeToString(JSON.writeValueAsBytes(claims));
             var s = Signature.getInstance("SHA256withECDSAinP1363Format");

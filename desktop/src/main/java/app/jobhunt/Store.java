@@ -50,6 +50,8 @@ public final class Store implements AutoCloseable {
             s.execute("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT)");
             s.execute("CREATE TABLE IF NOT EXISTS mail(id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, at TEXT NOT NULL, addr TEXT, subject TEXT, kind TEXT NOT NULL, who TEXT, title TEXT, channel TEXT, reply INTEGER, n INTEGER, due TEXT, handled INTEGER NOT NULL DEFAULT 0)");
             s.execute("CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, due TEXT, who TEXT, mail_id INTEGER, job_id INTEGER, created TEXT NOT NULL, done TEXT, told INTEGER NOT NULL DEFAULT 0)");
+            s.execute("CREATE TABLE IF NOT EXISTS answers(id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, q TEXT NOT NULL, a TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0)");
+            s.execute("CREATE TABLE IF NOT EXISTS sent(job_id INTEGER PRIMARY KEY, at TEXT NOT NULL, answers TEXT NOT NULL)");
             try (var r = s.executeQuery("SELECT COUNT(*) FROM pragma_table_info('jobs') WHERE name='channel'")) {
                 if (r.next() && r.getInt(1) == 0) try (Statement a = db.createStatement()) { a.execute("ALTER TABLE jobs ADD COLUMN channel TEXT"); }
             }
@@ -184,7 +186,7 @@ public final class Store implements AutoCloseable {
 
     synchronized List<Map<String, Object>> boards() throws SQLException {
         return rows("""
-                SELECT b.source, b.board, b.jobs, b.error,
+                SELECT b.source, b.board, b.jobs, b.error, (SELECT company FROM jobs j WHERE j.source=b.source AND j.board=b.board LIMIT 1) AS name,
                   (SELECT COUNT(*) FROM jobs j WHERE j.source=b.source AND j.board=b.board AND j.status='new' AND j.is_open=1) AS matches
                 FROM boards b ORDER BY matches DESC, b.board""");
     }
@@ -202,6 +204,7 @@ public final class Store implements AutoCloseable {
         String like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
         var out = rows(LIST + where + " AND (company LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR location LIKE ? ESCAPE '\\') ORDER BY " + order + " LIMIT 300", like, like, like);
         fits(out);
+        if (!view.equals("tracker")) explain(out, false);
         return out;
     }
 
@@ -210,11 +213,115 @@ public final class Store implements AutoCloseable {
         for (var j : jobs) j.put("fit", Matcher.fit((String) j.get("title"), (Integer) j.get("min_years"), mine));
     }
 
+    // ---- Applying ----
+
+    /** Job boards whose forms jobHunt can fill in. */
+    static final Set<String> CAN_FILL = Set.of("greenhouse");
+
+    synchronized List<Map<String, Object>> toApply() throws SQLException {
+        return rows("SELECT id, source, board, ext_id, company, title, min_years FROM jobs WHERE status IN ('saved','draft') AND source<>'manual' AND is_open=1 ORDER BY source<>'greenhouse', score DESC, id DESC");
+    }
+
+    synchronized int sentToday() throws SQLException { return count("SELECT COUNT(*) AS n FROM sent WHERE at > ?", LocalDate.now().atStartOfDay().toString()); }
+
+    /** The day the person applied to the same company and title, or null. */
+    synchronized String appliedBefore(String company, String title) throws SQLException {
+        for (var r : rows("SELECT company, title, applied_on FROM jobs WHERE applied_on IS NOT NULL"))
+            if (Matcher.key((String) r.get("company"), (String) r.get("title")).equals(Matcher.key(company, title))) return (String) r.get("applied_on");
+        return null;
+    }
+
+    private void move(long id, String status, String on) throws SQLException {
+        run("UPDATE jobs SET status=?, reason='', applied_on=COALESCE(?, applied_on), channel=COALESCE(channel, ?) WHERE id=?", status, on, on == null ? null : "company", id);
+        run("INSERT INTO events VALUES(?,?,?,?)", id, now(), status, on == null ? "" : "Sent by jobHunt");
+    }
+
+    /** Puts a job under To apply, unless it is further along already. */
+    synchronized void keep(long id) throws SQLException {
+        atomically(() -> { if (!rows("SELECT 1 AS x FROM jobs WHERE id=? AND status IN ('new','skipped','ignored')", id).isEmpty()) move(id, "saved", null); return null; });
+    }
+
+    synchronized void draft(long id) throws SQLException {
+        atomically(() -> { if (rows("SELECT 1 AS x FROM jobs WHERE id=? AND (status='draft' OR applied_on IS NOT NULL)", id).isEmpty()) move(id, "draft", null); return null; });
+    }
+
+    synchronized void closed(long id) throws SQLException { run("UPDATE jobs SET is_open=0 WHERE id=?", id); }
+
+    synchronized void sent(long id, Map<String, String> answers) throws SQLException {
+        atomically(() -> {
+            try { run("INSERT INTO sent VALUES(?,?,?) ON CONFLICT(job_id) DO UPDATE SET at=excluded.at, answers=excluded.answers", id, now(), JSON.writeValueAsString(answers)); }
+            catch (com.fasterxml.jackson.core.JsonProcessingException e) { throw new IllegalStateException(e); }
+            move(id, "applied", LocalDate.now().toString());
+            return null;
+        });
+        try { rejudge(settings()); } catch (IOException e) { throw new IllegalStateException(e); }
+    }
+
+    synchronized List<Map<String, Object>> answers() throws SQLException { return rows("SELECT id, q, a, used, key FROM answers ORDER BY used DESC, id"); }
+
+    synchronized Map<String, Object> answer(String question) throws SQLException {
+        var r = rows("SELECT id, a, used FROM answers WHERE key=?", Form.key(question));
+        return r.isEmpty() ? null : r.getFirst();
+    }
+
+    synchronized void usedAnswer(String question) throws SQLException { run("UPDATE answers SET used=used+1 WHERE key=?", Form.key(question)); }
+
+    synchronized void saveAnswer(String question, String answer) throws SQLException {
+        String q = question == null ? "" : question.strip(), a = answer == null ? "" : answer.strip();
+        if (q.isEmpty() || q.length() > 1000) throw new IllegalArgumentException("Write the question first.");
+        if (a.isEmpty() || a.length() > 5000) throw new IllegalArgumentException("Write an answer first.");
+        run("INSERT INTO answers(key,q,a,used) VALUES(?,?,?,0) ON CONFLICT(key) DO UPDATE SET a=excluded.a", Form.key(q), q, a);
+    }
+
+    synchronized void removeAnswer(long id) throws SQLException { run("DELETE FROM answers WHERE id=?", id); }
+
+    /** The person's own preparation for one interview: their examples, and what they have ticked off. */
+    synchronized void prepare(long id, String json) throws SQLException {
+        if (json.length() > 50_000) throw new IllegalArgumentException("That is too long to keep.");
+        put("prepare:" + id, json);
+    }
+
+    // ---- What a job asks for ----
+
+    private final Map<Long, List<String>> asked = new java.util.HashMap<>();
+
+    /** Adds the skills, pay and warnings a person would look for, all read from the listing itself. */
+    private void explain(List<Map<String, Object>> jobs, boolean full) throws SQLException, IOException {
+        var p = profile();
+        var mine = p == null ? List.<String>of() : p.skills();
+        var s = settings();
+        for (var j : jobs) {
+            long id = ((Number) j.get("id")).longValue();
+            String text = j.get("description") instanceof String d ? d : (String) rows("SELECT description FROM jobs WHERE id=?", id).getFirst().get("description");
+            text = text == null ? "" : text;
+            String t = text;
+            var want = asked.computeIfAbsent(id, x -> Resume.named(t));
+            var have = want.stream().filter(k -> mine.stream().anyMatch(m -> m.equalsIgnoreCase(k))).toList();
+            j.put("asked", want.size()); j.put("have", have.size());
+            if (full) { j.put("haveSkills", have); j.put("lackSkills", want.stream().filter(k -> !have.contains(k)).toList()); }
+            j.put("pay", Matcher.pay(text));
+            if (s.warn()) j.put("warning", Matcher.warning(text));
+            var c = Companies.of((String) j.get("company"));
+            if (c != null) { j.put("type", c.type()); j.put("field", c.field()); }
+            j.put("wanted", Companies.wanted((String) j.get("company"), s));
+        }
+    }
+
     synchronized Map<String, Object> job(long id) throws SQLException, IOException {
         var r = rows("SELECT * FROM jobs WHERE id=?", id);
         if (r.isEmpty()) return null;
         fits(r);
-        r.getFirst().put("history", rows("SELECT at, status, note FROM events WHERE job_id=? ORDER BY at DESC, rowid DESC", id));
+        explain(r, true);
+        var j = r.getFirst();
+        var was = rows("SELECT at, answers FROM sent WHERE job_id=?", id);
+        if (!was.isEmpty()) { j.put("sentAt", was.getFirst().get("at")); j.put("sentAnswers", JSON.readTree((String) was.getFirst().get("answers"))); }
+        String ready = get("prepare:" + id);
+        if (ready != null) j.put("prepare", JSON.readTree(ready));
+        j.put("openJobs", count("SELECT COUNT(*) AS n FROM jobs WHERE source=? AND board=? AND is_open=1", j.get("source"), j.get("board")));
+        j.put("canFill", CAN_FILL.contains(j.get("source")));
+        String word = firstWord((String) j.get("company"));
+        j.put("tasks", tasks().stream().filter(t -> t.get("done") == null && (id == (t.get("job_id") instanceof Number n ? n.longValue() : -1) || (t.get("who") instanceof String w && !word.isEmpty() && firstWord(w).equals(word)))).toList());
+        j.put("history", rows("SELECT at, status, note FROM events WHERE job_id=? ORDER BY at DESC, rowid DESC", id));
         return r.getFirst();
     }
 
@@ -334,6 +441,8 @@ public final class Store implements AutoCloseable {
         out.put("appliedWeek", rows("SELECT COUNT(*) AS n FROM jobs WHERE applied_on >= ?", LocalDate.now().minusDays(6).toString()).getFirst().get("n"));
         out.put("tasks", rows("SELECT COUNT(*) AS n FROM tasks WHERE done IS NULL").getFirst().get("n"));
         out.put("inbox", inbox().stream().filter(m -> !"linkedin".equals(m.get("kind")) && !"check".equals(m.get("kind")) && !Boolean.TRUE.equals(m.get("tracked"))).count());
+        out.put("answers", count("SELECT COUNT(*) AS n FROM answers"));
+        out.put("appliedToday", count("SELECT COUNT(*) AS n FROM jobs WHERE applied_on = ?", LocalDate.now().toString()));
         out.put("skipReasons", rows("SELECT reason, COUNT(*) AS n FROM jobs WHERE status='skipped' AND is_open=1 GROUP BY reason ORDER BY n DESC LIMIT 12"));
         return out;
     }
@@ -508,14 +617,18 @@ public final class Store implements AutoCloseable {
             weeks.add(Map.of("week", from.toString(), "n", count("SELECT COUNT(*) AS n FROM jobs WHERE applied_on >= ? AND applied_on < ?", from.toString(), from.plusWeeks(1).toString())));
         }
         out.put("weeks", weeks);
+        var far = new LinkedHashMap<String, Object>();
+        far.put("Applied", count("SELECT COUNT(*) AS n FROM jobs WHERE applied_on IS NOT NULL"));
+        for (String[] f : new String[][] {{"Got a reply", "'assessment','interview','offer','rejected'"}, {"Assessment", "'assessment'"}, {"Interview", "'interview'"}, {"Offer", "'offer'"}})
+            far.put(f[0], count("SELECT COUNT(DISTINCT e.job_id) AS n FROM events e JOIN jobs j ON j.id=e.job_id WHERE j.applied_on IS NOT NULL AND e.status IN (" + f[1] + ")"));
+        out.put("far", far);
         out.put("silent", rows("SELECT id, company, title, applied_on, channel FROM jobs WHERE status='applied' AND applied_on <= ? AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.job_id=jobs.id AND t.kind='followup') ORDER BY applied_on DESC LIMIT 50", LocalDate.now().minusDays(14).toString()));
         return out;
     }
 
     private void warnIfApplied(String company, String title) throws SQLException {
-        for (var r : rows("SELECT company, title, applied_on FROM jobs WHERE applied_on IS NOT NULL"))
-            if (Matcher.key((String) r.get("company"), (String) r.get("title")).equals(Matcher.key(company, title)))
-                throw new Duplicate("You already applied to " + r.get("title") + " at " + r.get("company") + " on " + r.get("applied_on") + ".");
+        String on = appliedBefore(company, title);
+        if (on != null) throw new Duplicate("You already applied to " + title + " at " + company + " on " + on + ".");
     }
 
     private static void checkStatus(String status) {

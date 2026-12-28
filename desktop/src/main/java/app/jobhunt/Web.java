@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Serves the dashboard to this computer only, and only to the browser that signed in. */
 public final class Web {
-    private static final Map<String, String> TYPES = Map.of("html", "text/html; charset=utf-8", "js", "text/javascript; charset=utf-8", "css", "text/css; charset=utf-8", "woff2", "font/woff2", "svg", "image/svg+xml");
+    private static final Map<String, String> TYPES = Map.of("html", "text/html; charset=utf-8", "js", "text/javascript; charset=utf-8", "css", "text/css; charset=utf-8", "woff2", "font/woff2", "svg", "image/svg+xml", "png", "image/png");
     private static final int MAX_BODY = 5_000_000;
     private static final String COOKIE = "jobhunt";
     private final ObjectMapper json = new ObjectMapper();
@@ -38,6 +38,9 @@ public final class Web {
     private volatile Workspace work;
     private final Google google;
     private volatile JsonNode info, update;
+    /** How the latest Google sign-in ended, kept until the page that started it asks. */
+    private record SignIn(String attempt, com.fasterxml.jackson.databind.node.ObjectNode done, Account.Refused failed) {}
+    private volatile SignIn signIn;
 
     Web(Account account, Path data, Workspace.Notifier notifier, int port, Runnable quit) throws IOException, SQLException {
         this.account = account; this.data = data; this.notifier = notifier; this.port = port; this.quit = quit;
@@ -132,6 +135,7 @@ public final class Web {
             case "GET /api/state": {
                 var m = new LinkedHashMap<>(store.counts());
                 m.put("progress", finder.progress());
+                m.put("applying", w.applier.running());
                 m.put("lastSearch", store.get("last_search"));
                 m.put("statuses", Store.STATUSES);
                 m.put("channels", Store.CHANNELS);
@@ -165,7 +169,7 @@ public final class Web {
             case "POST /api/gmail/google": {
                 var c = googleClient();
                 if (c == null) throw new IllegalArgumentException("Google sign-in is not available right now. Use an app password instead.");
-                return Map.of("url", google.start(c));
+                return Map.of("url", google.start(c, false).url());
             }
             case "GET /api/jobs": return store.jobs(query.getOrDefault("view", "matches"), query.getOrDefault("q", ""));
             case "GET /api/jobs/#": return store.job(id(path));
@@ -180,7 +184,12 @@ public final class Web {
             }
             case "POST /api/import": return store.importCsv(body(x));
             case "POST /api/search": return Map.of("started", finder.search());
-            case "GET /api/boards": return store.boards();
+            case "GET /api/boards": {
+                var list = store.boards();
+                Settings s = store.settings();
+                for (var b : list) { String name = b.get("name") == null ? String.valueOf(b.get("board")) : (String) b.get("name"); var c = Companies.of(name); if (b.get("name") != null && b.get("name").equals(b.get("board"))) b.remove("name"); if (c != null) { b.put("name", c.name()); b.put("type", c.type()); b.put("field", c.field()); } b.put("wanted", Companies.wanted(name, s)); }
+                return list;
+            }
             case "POST /api/boards": {
                 JsonNode b = json.readTree(body(x));
                 List<String> names = new ArrayList<>();
@@ -192,6 +201,20 @@ public final class Web {
             case "DELETE /api/boards": store.removeBoard(query.get("source"), query.get("board")); return Map.of("ok", true);
             case "GET /api/settings": return store.settings();
             case "PUT /api/settings": store.saveSettings(json.readValue(body(x), Settings.class)); return store.settings();
+            case "GET /api/apply": return w.applier.state();
+            case "POST /api/apply/start": { JsonNode b = json.readTree(body(x)); w.applier.start(b.hasNonNull("job") ? b.get("job").asLong() : null); return w.applier.state(); }
+            case "POST /api/apply/pause": w.applier.pause(true); return w.applier.state();
+            case "POST /api/apply/resume": w.applier.pause(false); return w.applier.state();
+            case "POST /api/apply/stop": w.applier.stop(); return w.applier.state();
+            case "POST /api/apply/answer": { JsonNode b = json.readTree(body(x)); w.applier.answer(b.path("text").asText(), b.path("remember").asBoolean()); return w.applier.state(); }
+            case "POST /api/apply/edit": { JsonNode b = json.readTree(body(x)); w.applier.edit(b.path("name").asText(), b.path("text").asText()); return w.applier.state(); }
+            case "POST /api/apply/send": w.applier.decide(true); return w.applier.state();
+            case "POST /api/apply/draft": w.applier.decide(false); return w.applier.state();
+            case "POST /api/apply/continue": w.applier.carryOn(); return w.applier.state();
+            case "GET /api/answers": return store.answers();
+            case "POST /api/answers": { JsonNode b = json.readTree(body(x)); store.saveAnswer(b.path("q").asText(), b.path("a").asText()); return store.answers(); }
+            case "DELETE /api/answers/#": store.removeAnswer(id(path)); return store.answers();
+            case "POST /api/prepare/#": store.prepare(id(path), json.readTree(body(x)).toString()); return Map.of("ok", true);
             case "GET /api/today": {
                 var m = new LinkedHashMap<String, Object>();
                 m.put("activity", store.activity(LocalDate.now().atStartOfDay().toString()));
@@ -233,22 +256,49 @@ public final class Web {
         }
     }
 
-    /** Where Google sends the person back to. The one-time state inside Google.finish stands in for the cookie. */
+    /** Where Google sends the person back to. The one-time state checked in Google.back stands in for the cookie. */
     private void googleBack(HttpExchange x) throws IOException {
         String text;
         try {
-            var granted = google.finish(query(x.getRequestURI().getRawQuery()));
+            var query = query(x.getRequestURI().getRawQuery());
+            var waiting = google.back(query);
+            if (waiting.attempt() != null) { write(x, 200, "text/html; charset=utf-8", message(finishSignIn(waiting, query))); return; }
+            var granted = google.gmail(waiting, query);
             Workspace w = work;
             if (w == null) throw new IllegalArgumentException("Sign in to jobHunt first, then connect Gmail.");
             w.gmail.connect(granted);
             text = "Gmail is connected. You can close this tab and go back to jobHunt.";
         } catch (IllegalArgumentException e) { text = e.getMessage(); }
         catch (IOException | SQLException e) { e.printStackTrace(); text = "Gmail could not be connected. Go back to jobHunt and try again."; }
-        write(x, 200, "text/html; charset=utf-8", ("<!doctype html><meta charset=utf-8><title>jobHunt</title><h1>jobHunt</h1><p>" + text + "</p>").getBytes(StandardCharsets.UTF_8));
+        write(x, 200, "text/html; charset=utf-8", message(text));
+    }
+
+    private static byte[] message(String text) {
+        return ("<!doctype html><meta charset=utf-8><title>jobHunt</title><h1>jobHunt</h1><p>" + text + "</p>").getBytes(StandardCharsets.UTF_8);
+    }
+
+    private String finishSignIn(Google.Waiting w, Map<String, String> query) {
+        try {
+            if (query.containsKey("error")) throw new Account.Refused(400, "google", "Google sign-in was cancelled.");
+            signIn = new SignIn(w.attempt(), account.google(query.getOrDefault("code", ""), w.verifier(), google.back), null);
+            openWorkspace();
+            return "You are signed in. You can close this tab and go back to jobHunt.";
+        } catch (Account.Refused e) { signIn = new SignIn(w.attempt(), null, e); return e.getMessage(); }
+        catch (IOException | SQLException e) {
+            e.printStackTrace();
+            signIn = new SignIn(w.attempt(), null, new Account.Refused(500, "google", "Google sign-in did not finish. Try again."));
+            return "Google sign-in did not finish. Go back to jobHunt and try again.";
+        }
     }
 
     private Object auth(HttpExchange x, String step) throws Exception {
-        if (x.getRequestMethod().equals("GET") && step.equals("info")) return Map.of("server", account.server());
+        if (x.getRequestMethod().equals("GET") && step.equals("info")) {
+            var m = new LinkedHashMap<String, Object>();
+            m.put("server", account.server());
+            // On your own computer the button also shows before Google is set up, and explains what is missing.
+            m.put("google", googleClient() != null || account.local());
+            return m;
+        }
         if (x.getRequestMethod().equals("GET") && step.equals("me")) {
             var m = new LinkedHashMap<String, Object>();
             m.put("user", work != null && account.knows(cookie(x)) ? account.user() : null);
@@ -261,6 +311,22 @@ public final class Web {
             account.signOut();
             setCookie(x, "", 0);
             return Map.of("ok", true);
+        }
+        if (step.equals("google")) {
+            var c = googleClient();
+            if (c == null) throw new IllegalArgumentException(account.local() ? "Google sign-in needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in the .env file. The README shows how to get them." : "Google sign-in is not available right now. Use your email instead.");
+            return google.start(c, true);
+        }
+        if (step.equals("google/wait")) {
+            String attempt = json.readTree(body(x)).path("attempt").asText();
+            synchronized (this) {
+                SignIn s = signIn;
+                if (s == null || !java.security.MessageDigest.isEqual(s.attempt.getBytes(), attempt.getBytes())) return Map.of("waiting", true);
+                signIn = null;
+                if (s.failed != null) throw s.failed;
+                setCookie(x, s.done.remove("cookie").asText(), 30 * 24 * 3600);
+                return s.done;
+            }
         }
         var out = account.step(step, json.readTree(body(x)));
         if (out.has("cookie")) {

@@ -20,6 +20,7 @@ final class Workspace implements AutoCloseable {
     final Store store;
     final Finder finder;
     final Gmail gmail;
+    final Applier applier;
     final Path dir;
     private final Notifier notifier;
     private final ScheduledExecutorService clock = Executors.newSingleThreadScheduledExecutor(r -> { var t = new Thread(r, "clock"); t.setDaemon(true); return t; });
@@ -36,6 +37,7 @@ final class Workspace implements AutoCloseable {
         store = new Store(dir.resolve("jobhunt.db"));
         finder = new Finder(store);
         gmail = new Gmail(store, dir, google);
+        applier = new Applier(store, dir, notifier);
         // Checks the clock instead of waiting for a set time, so work missed while the computer slept is done once it wakes.
         clock.scheduleWithFixedDelay(this::tick, 20, 60, TimeUnit.SECONDS);
     }
@@ -61,6 +63,7 @@ final class Workspace implements AutoCloseable {
     }
 
     @Override public void close() {
+        applier.close();
         clock.shutdownNow();
         try { store.close(); } catch (SQLException e) { e.printStackTrace(); }
     }

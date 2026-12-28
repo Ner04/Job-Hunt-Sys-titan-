@@ -1,0 +1,60 @@
+mongodb|MongoDB|Product-based|Software and cloud
+postman|Postman|Mid-size product|Software and cloud
+phonepe|PhonePe|Product-based|Fintech
+groww|Groww|Mid-size product|Fintech
+razorpaysoftwareprivatelimited|Razorpay|Product-based|Fintech
+cred|CRED|Mid-size product|Fintech
+meesho|Meesho|Product-based|E-commerce
+paytm|Paytm|Product-based|Fintech
+swiggy|Swiggy|Product-based|E-commerce
+zeta|Zeta|Mid-size product|Banking
+hevodata|Hevo Data|Startups|Software and cloud
+druva|Druva|Mid-size product|Software and cloud
+rubrik|Rubrik|Product-based|Software and cloud
+databricks|Databricks|Big tech (MAANG level)|Software and cloud
+stripe|Stripe|Big tech (MAANG level)|Fintech
+coinbase|Coinbase|Big tech (MAANG level)|Fintech
+cloudflare|Cloudflare|Product-based|Software and cloud
+elastic|Elastic|Product-based|Software and cloud
+okta|Okta|Product-based|Software and cloud
+twilio|Twilio|Product-based|Telecom
+airbnb|Airbnb|Big tech (MAANG level)|Travel
+gitlab|GitLab|Product-based|Software and cloud
+datadog|Datadog|Product-based|Software and cloud
+confluent|Confluent|Product-based|Software and cloud
+snowflake|Snowflake|Big tech (MAANG level)|Software and cloud
+thoughtspot|ThoughtSpot|Mid-size product|Software and cloud
+sumologic|Sumo Logic|Mid-size product|Software and cloud
+newrelic|New Relic|Product-based|Software and cloud
+pagerduty|PagerDuty|Mid-size product|Software and cloud
+samsara|Samsara|Product-based|Software and cloud
+toast|Toast|Product-based|Software and cloud
+hackerrank|HackerRank|Mid-size product|Education
+browserstack|BrowserStack|Mid-size product|Software and cloud
+chargebee|Chargebee|Mid-size product|Fintech
+freshworks|Freshworks|Product-based|Software and cloud
+innovaccer|Innovaccer|Mid-size product|Healthcare
+mindtickle|Mindtickle|Mid-size product|Software and cloud
+highlevel|HighLevel|Mid-size product|Software and cloud
+observeai|Observe.AI|Startups|Software and cloud
+sigmoid|Sigmoid|Service-based|Software and cloud
+fampay|FamPay|Startups|Fintech
+jupiter|Jupiter|Startups|Fintech
+upstox|Upstox|Mid-size product|Fintech
+dream11|Dream11|Product-based|Gaming
+zepto|Zepto|Product-based|E-commerce
+porter|Porter|Mid-size product|E-commerce
+urbancompany|Urban Company|Product-based|E-commerce
+cars24|CARS24|Product-based|E-commerce
+spinny|Spinny|Mid-size product|E-commerce
+nium|Nium|Mid-size product|Fintech
+airwallex|Airwallex|Product-based|Fintech
+wise|Wise|Product-based|Fintech
+clickhouse|ClickHouse|Mid-size product|Software and cloud
+cockroachlabs|Cockroach Labs|Mid-size product|Software and cloud
+redis|Redis|Mid-size product|Software and cloud
+temporal|Temporal|Startups|Software and cloud
+supabase|Supabase|Startups|Software and cloud
+openai|OpenAI|Big tech (MAANG level)|Software and cloud
+notion|Notion|Mid-size product|Software and cloud
+ramp|Ramp|Mid-size product|Fintech

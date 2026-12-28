@@ -1,15 +1,16 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, Eye, EyeOff } from 'lucide-react';
 import { ApiError, get, post, type User } from './api';
-import { Logo, Ride } from './Metro';
-import { Field, values } from './ui';
+import google_ from './google.png';
+import { Ride } from './Ride';
+import { Field, Logo, values } from './ui';
 
 type Step = 'login' | 'register' | 'verify' | 'forgot' | 'reset';
 type Reply = { user?: User; ticket?: string; resendIn?: number; onScreen?: boolean };
 
 const COPY: Record<Step, [string, string]> = {
   login: ['Welcome back', 'Sign in to see what is due and who replied.'],
-  register: ['Create your account', 'Your tracker stays on this computer. Only your name and email are kept on our server.'],
+  register: ['Create your account', 'Your resume, applications and Gmail findings stay on this computer.'],
   verify: ['Check your email', ''],
   forgot: ['Reset your password', 'We will email you a six-digit code.'],
   reset: ['Choose a new password', ''],
@@ -51,10 +52,12 @@ export function Auth({ onSignedIn }: { onSignedIn: (u: User) => void }) {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const [server, setServer] = useState('');
-  useEffect(() => { get<{ server: string }>('/auth/info').then(r => setServer(r.server), () => {}); }, []);
+  const [server, setServer] = useState(''), [google, setGoogle] = useState(false), [asking, setAsking] = useState(false);
+  const attempt = useRef('');
+  useEffect(() => { get<{ server: string; google: boolean }>('/auth/info').then(r => { setServer(r.server); setGoogle(r.google); }, () => {}); return () => { attempt.current = ''; }; }, []);
   useEffect(() => { if (wait > 0) { const t = setTimeout(() => setWait(wait - 1), 1000); return () => clearTimeout(t); } }, [wait]);
-  const move = (s: Step) => { setStep(s); setError(''); setNote(''); };
+  const stopAsking = () => { attempt.current = ''; setAsking(false); };
+  const move = (s: Step) => { stopAsking(); setStep(s); setError(''); setNote(''); };
 
   async function send(path: string, body: object, next?: Step) {
     setBusy(true); setError(''); setNote('');
@@ -70,8 +73,27 @@ export function Auth({ onSignedIn }: { onSignedIn: (u: User) => void }) {
       setError((e as Error).message);
     } finally { setBusy(false); }
   }
+  /** Google opens in its own tab. This page keeps asking the app until that sign-in ends. */
+  async function withGoogle() {
+    const tab = window.open('', '_blank');
+    setError(''); setNote('');
+    try {
+      const s = await post<{ url: string; attempt: string }>('/auth/google');
+      if (!tab) throw new Error('Your browser blocked the Google window. Allow pop-ups for this page and try again.');
+      tab.opener = null; tab.location.href = s.url;
+      attempt.current = s.attempt; setAsking(true);
+      for (const end = Date.now() + 600_000; attempt.current === s.attempt;) {
+        await new Promise(r => setTimeout(r, 1200));
+        if (attempt.current !== s.attempt) return;
+        if (Date.now() > end) throw new Error('Google sign-in took too long. Try again.');
+        const r = await post<Reply>('/auth/google/wait', { attempt: s.attempt });
+        if (r.user) { attempt.current = ''; onSignedIn(r.user); return; }
+      }
+    } catch (e) { if (!attempt.current) tab?.close(); stopAsking(); setError((e as Error).message); }
+  }
   function submit(e: FormEvent<HTMLFormElement>) {
     const v = values(e);
+    stopAsking();
     if (v.email) setEmail(v.email);
     if (step === 'login') send('login', v);
     if (step === 'register') send('register', v, 'verify');
@@ -84,7 +106,6 @@ export function Auth({ onSignedIn }: { onSignedIn: (u: User) => void }) {
     <div className="auth">
       <aside>
         <Logo />
-        <p className="claim">From applied to offer, without missing a stop.</p>
         <Ride />
       </aside>
       <main>
@@ -92,6 +113,10 @@ export function Auth({ onSignedIn }: { onSignedIn: (u: User) => void }) {
           {step !== 'login' && <button type="button" className="back" onClick={() => move(step === 'verify' ? 'register' : step === 'reset' ? 'forgot' : 'login')}><ArrowLeft size={16} /> Back</button>}
           <h1>{title}</h1>
           <p className="soft">{coded && onScreen ? <>Email is not set up yet, so the code is in the Terminal window that runs jobHunt.</> : coded ? <>If <b>{email}</b> can be used, a code is in its inbox. It works for 10 minutes.</> : sub}</p>
+          {google && (step === 'login' || step === 'register') && <>
+            <button type="button" className="wide google" disabled={busy} onClick={asking ? stopAsking : withGoogle}>{!asking && <img src={google_} alt="" />}{asking ? 'Cancel Google sign-in' : 'Continue with Google'}</button>
+            {asking && <p className="soft center" role="status">Finish signing in on the Google tab. This page will carry on by itself.</p>}
+            <p className="or">or use your email</p></>}
           {step === 'register' && <Field label="Name"><input name="name" required maxLength={80} autoComplete="name" autoFocus /></Field>}
           {!coded && <Field label="Email"><input name="email" type="email" required defaultValue={email} autoComplete="email" autoFocus={step !== 'register'} /></Field>}
           {coded && <Code onFull={step === 'verify' ? f => f.requestSubmit() : undefined} />}
@@ -101,7 +126,7 @@ export function Auth({ onSignedIn }: { onSignedIn: (u: User) => void }) {
           <button className="main wide" disabled={busy}>{busy ? 'One moment' : { login: 'Sign in', register: 'Create account', verify: 'Confirm email', forgot: 'Email me a code', reset: 'Save and sign in' }[step]}</button>
           {coded && <p className="soft center" role="status">{note && <>{note} </>}<button type="button" className="link" disabled={wait > 0 || busy} onClick={() => send('resend', { ticket })}>{wait > 0 ? `Send again in ${wait}s` : 'Send another code'}</button></p>}
           {step === 'login' && <p className="soft center">New here? <button type="button" className="link" onClick={() => move('register')}>Create an account</button></p>}
-          {step === 'register' && <p className="soft center small">By creating an account you agree to the <a href={server + '/terms'} target="_blank" rel="noopener noreferrer">terms</a> and <a href={server + '/privacy'} target="_blank" rel="noopener noreferrer">privacy policy</a>.</p>}
+          {(step === 'register' || (step === 'login' && google)) && <p className="soft center small">By {step === 'register' ? 'creating an account' : 'continuing with Google'} you agree to the <a href={server + '/terms'} target="_blank" rel="noopener noreferrer">terms</a> and <a href={server + '/privacy'} target="_blank" rel="noopener noreferrer">privacy policy</a>.</p>}
           {step === 'register' && <p className="soft center">Already have an account? <button type="button" className="link" onClick={() => move('login')}>Sign in</button></p>}
         </form>
       </main>

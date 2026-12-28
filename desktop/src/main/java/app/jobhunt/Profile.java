@@ -8,7 +8,11 @@ import java.util.List;
 record Profile(String name, String email, String phone, String city, String linkedin, String github, String portfolio,
                List<String> skills, List<Work> work, List<Study> education, String resume) {
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record Work(String company, String title, String from, String to) {}
+    record Work(String company, String title, String from, String to, boolean now, String about) {
+        Work(String company, String title, String from, String to) { this(company, title, from, to, !from.isEmpty() && to.isEmpty(), ""); }
+        /** Profiles saved before the "I currently work here" box marked it by leaving the end empty. */
+        boolean here() { return now || (from != null && !from.isBlank() && (to == null || to.isBlank())); }
+    }
     @JsonIgnoreProperties(ignoreUnknown = true)
     record Study(String school, String degree, String years) {}
 
@@ -16,8 +20,14 @@ record Profile(String name, String email, String phone, String city, String link
         name = tidy(name, 120); email = tidy(email, 254); phone = tidy(phone, 30); city = tidy(city, 80); resume = tidy(resume, 200);
         linkedin = tidy(linkedin, 300); github = tidy(github, 300); portfolio = tidy(portfolio, 300);
         skills = skills == null ? List.of() : skills.stream().map(s -> tidy(s, 60)).filter(s -> !s.isEmpty()).distinct().limit(100).toList();
-        work = work == null ? List.of() : work.stream().map(w -> new Work(tidy(w.company, 160), tidy(w.title, 160), tidy(w.from, 7), tidy(w.to, 7))).filter(w -> !(w.company + w.title).isEmpty()).limit(30).toList();
+        work = work == null ? List.of() : work.stream().map(w -> new Work(tidy(w.company, 160), tidy(w.title, 160), tidy(w.from, 7), w.now ? "" : tidy(w.to, 7), w.here(), lines(w.about))).filter(w -> !(w.company + w.title).isEmpty()).limit(30).toList();
         education = education == null ? List.of() : education.stream().map(e -> new Study(tidy(e.school, 200), tidy(e.degree, 200), tidy(e.years, 30))).filter(e -> !(e.school + e.degree).isEmpty()).limit(15).toList();
+    }
+
+    /** Keeps the line breaks, since each line of a job description is one point. */
+    private static String lines(String s) {
+        s = s == null ? "" : s.replace("\r", "").replaceAll("[ \\t]+", " ").replaceAll("\\n{3,}", "\n\n").strip();
+        return s.length() > 5000 ? s.substring(0, 5000) : s;
     }
 
     private static String tidy(String s, int max) {

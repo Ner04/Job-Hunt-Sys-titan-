@@ -30,6 +30,8 @@ final class Accounts implements AutoCloseable {
             "CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, family TEXT NOT NULL, user_id TEXT NOT NULL, expires INTEGER NOT NULL, used INTEGER)",
             "CREATE TABLE IF NOT EXISTS feedback(id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, at INTEGER NOT NULL, message TEXT NOT NULL, details TEXT)",
             "CREATE INDEX IF NOT EXISTS sessions_family ON sessions(family)");
+        if (db.all("PRAGMA table_info(users)").stream().noneMatch(c -> "google".equals(c.get("name")))) db.run("ALTER TABLE users ADD COLUMN google TEXT");
+        db.run("CREATE UNIQUE INDEX IF NOT EXISTS users_google ON users(google)");
     }
 
     private void run(String sql, Object... args) throws SQLException { db.run(sql, args); }
@@ -119,7 +121,7 @@ final class Accounts implements AutoCloseable {
         var c = redeem(ticket, code, "register");
         if (one("SELECT 1 AS x FROM users WHERE email=?", c.get("email")) != null) throw new ApiError(400, "start_again", "This email already has an account. Sign in instead.");
         String id = UUID.randomUUID().toString();
-        run("INSERT INTO users VALUES(?,?,?,?,?)", id, c.get("email"), c.get("name"), c.get("password"), now());
+        run("INSERT INTO users(id,email,name,password,created) VALUES(?,?,?,?,?)", id, c.get("email"), c.get("name"), c.get("password"), now());
         return session(id, UUID.randomUUID().toString());
     }
 
@@ -143,11 +145,32 @@ final class Accounts implements AutoCloseable {
         Map<String, Object> u;
         synchronized (this) { u = one("SELECT * FROM users WHERE email=?", e); }
         String given = password == null || password.length() > 200 ? "" : password;
-        if (!Passwords.matches(given, u == null ? Passwords.DUMMY : (String) u.get("password")) || u == null)
+        boolean usable = u != null && !((String) u.get("password")).isEmpty(); // empty: made with Google
+        if (!Passwords.matches(given, usable ? (String) u.get("password") : Passwords.DUMMY) || !usable)
             throw new ApiError(401, "login", "That email and password do not match.");
         limit.clear(key);
         synchronized (this) { return session((String) u.get("id"), UUID.randomUUID().toString()); }
     }
+
+    /** Signs in with Google, making the account on the first visit. Such an account has no password until its owner sets one. */
+    synchronized Map<String, Object> google(GoogleSignIn.Who who) throws SQLException {
+        var u = one("SELECT id FROM users WHERE google=?", who.id());
+        if (u == null) {
+            // Google may have checked an outside address years ago, and someone else may hold it now.
+            if (!who.owned()) throw new ApiError(400, "google", "Google does not run that mailbox, so please use your email and a password instead.");
+            u = one("SELECT id FROM users WHERE email=?", email(who.email()));
+            if (u != null) run("UPDATE users SET google=? WHERE id=?", who.id(), u.get("id"));
+            else {
+                String name = who.name().strip();
+                if (name.isEmpty()) name = who.email().substring(0, who.email().indexOf('@'));
+                u = Map.of("id", UUID.randomUUID().toString());
+                run("INSERT INTO users(id,email,name,password,created,google) VALUES(?,?,?,'',?,?)", u.get("id"), who.email(), name.length() > 80 ? name.substring(0, 80) : name, now(), who.id());
+            }
+        }
+        return session((String) u.get("id"), UUID.randomUUID().toString());
+    }
+
+    void limitGoogle(String ip) { limit.hit("google " + ip, 30, 15); }
 
     private Map<String, Object> session(String userId, String family) throws SQLException {
         var u = one("SELECT id, email, name FROM users WHERE id=?", userId);
@@ -155,7 +178,7 @@ final class Accounts implements AutoCloseable {
         run("DELETE FROM sessions WHERE expires < ?", now());
         String refresh = Keys.random(32);
         run("INSERT INTO sessions(token,family,user_id,expires) VALUES(?,?,?,?)", keys.mac(refresh), family, userId, now() + REFRESH_SECONDS);
-        return Map.of("access", keys.accessToken(userId, (String) u.get("email"), (String) u.get("name")), "refresh", refresh, "expiresIn", Keys.ACCESS_SECONDS, "user", u);
+        return Map.of("access", keys.accessToken(userId, (String) u.get("email"), (String) u.get("name"), num(one("SELECT password<>'' AS p FROM users WHERE id=?", userId).get("p")) == 1), "refresh", refresh, "expiresIn", Keys.ACCESS_SECONDS, "user", u);
     }
 
     /** Every refresh token works once. If an old one turns up later, someone copied it, so that whole session ends. */
@@ -187,7 +210,9 @@ final class Accounts implements AutoCloseable {
         limit.hit("delete " + userId, 5, 15);
         Map<String, Object> u;
         synchronized (this) { u = one("SELECT * FROM users WHERE id=?", userId); }
-        if (u == null || password == null || password.length() > 200 || !Passwords.matches(password, (String) u.get("password"))) throw new ApiError(400, "password", "That password is not right.");
+        if (u != null && ((String) u.get("password")).isEmpty()) {
+            if (password == null || !password.strip().equalsIgnoreCase((String) u.get("email"))) throw new ApiError(400, "password", "Type your email address exactly to confirm.");
+        } else if (u == null || password == null || password.length() > 200 || !Passwords.matches(password, (String) u.get("password"))) throw new ApiError(400, "password", "That password is not right.");
         synchronized (this) {
             run("DELETE FROM sessions WHERE user_id=?", userId);
             run("DELETE FROM feedback WHERE user_id=?", userId);

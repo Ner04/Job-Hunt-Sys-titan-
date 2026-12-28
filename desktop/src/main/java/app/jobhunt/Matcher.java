@@ -46,10 +46,29 @@ public final class Matcher {
         return years == null ? "unknown" : "good";
     }
 
+    private static final Pattern PAY = Pattern.compile("(\\d{1,3}(?:\\.\\d)?)\\s*(?:LPA|lakhs?)?\\s*(?:-|–|—|to)\\s*(\\d{1,3}(?:\\.\\d)?)\\s*(?:LPA|lakhs?|lacs?)\\b", Pattern.CASE_INSENSITIVE);
+    /** The yearly pay in lakhs when the listing states it, as "22 to 30 LPA". */
+    static String pay(String text) {
+        var m = PAY.matcher(text);
+        return m.find() ? m.group(1) + " to " + m.group(2) + " LPA" : null;
+    }
+
+    private static final Pattern FEE = Pattern.compile("\\b(joining|registration|training|processing|security|refundable) (fee|deposit|charges?)\\b", Pattern.CASE_INSENSITIVE),
+            OWN_MAIL = Pattern.compile("[\\w.+-]+@(gmail|yahoo|outlook|hotmail|rediffmail)\\.", Pattern.CASE_INSENSITIVE), CHAT = Pattern.compile("\\b(whatsapp|telegram)\\b.{0,40}\\d{8,}", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    /** What looks wrong with this listing, or null. */
+    static String warning(String text) {
+        var why = new java.util.ArrayList<String>();
+        if (FEE.matcher(text).find()) why.add("mentions a fee or deposit");
+        if (OWN_MAIL.matcher(text).find()) why.add("uses a personal email address");
+        if (CHAT.matcher(text).find()) why.add("asks you to message a phone number");
+        return why.isEmpty() ? null : "Be careful: it " + String.join(" and ", why) + ".";
+    }
+
     static Verdict judge(Job job, Settings s, Set<String> applied) {
         String all = job.title() + " " + job.description();
         Integer years = minYears(job.description());
         int score = s.keywords().entrySet().stream().filter(e -> has(e.getKey(), all)).mapToInt(Map.Entry::getValue).sum();
+        score += Companies.boost(job.company(), s);
         String blocked = s.titleBlock().stream().filter(w -> has(w, job.title())).findFirst().orElse(null);
         String why;
         if (applied.contains(key(job.company(), job.title()))) why = "Already applied to this company and title";

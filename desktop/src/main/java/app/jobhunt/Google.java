@@ -18,46 +18,52 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.stream.Collectors;
 
-/** "Sign in with Google" for Gmail, using the flow Google sets out for desktop apps (own browser, PKCE, return to 127.0.0.1). */
+/** "Continue with Google", for signing in and for connecting Gmail, using the flow Google sets out for desktop apps (own browser, PKCE, return to 127.0.0.1). */
 final class Google {
     record Client(String id, String secret) {}
     record Granted(String email, String refreshToken) {}
     /** Google has withdrawn the permission, or the person removed it. */
     static final class Revoked extends IOException { Revoked() { super("Google no longer allows this connection"); } }
 
-    private record Waiting(String state, String verifier, Client client, long until) {}
+    /** attempt is null when connecting Gmail; when signing in, only the page that started it knows the value. */
+    record Waiting(String state, String verifier, Client client, long until, String attempt) {}
+    record Started(String url, String attempt) {}
 
     private static final String TEST = System.getenv("JOBHUNT_TEST_GOOGLE");
     private static final String TOKEN = TEST == null ? "https://oauth2.googleapis.com/token" : TEST + "/token";
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
-    private final String back;
+    final String back;
     private Waiting waiting;
 
     Google(int port) { back = "http://127.0.0.1:" + port + "/oauth/google"; }
 
-    synchronized String start(Client c) {
+    synchronized Started start(Client c, boolean signIn) {
         String state = random(), verifier = random();
-        waiting = new Waiting(state, verifier, c, System.currentTimeMillis() + 600_000);
+        waiting = new Waiting(state, verifier, c, System.currentTimeMillis() + 600_000, signIn ? random() : null);
         var q = new LinkedHashMap<String, String>();
         q.put("client_id", c.id());
         q.put("redirect_uri", back);
         q.put("response_type", "code");
         // Reading over IMAP needs Gmail's full scope. The app itself only ever reads, and sends the report to the person.
-        q.put("scope", "openid email https://mail.google.com/");
-        q.put("access_type", "offline");
-        q.put("prompt", "consent");
+        q.put("scope", signIn ? "openid email profile" : "openid email https://mail.google.com/");
+        if (!signIn) q.put("access_type", "offline");
+        q.put("prompt", signIn ? "select_account" : "consent");
         q.put("state", state);
         q.put("code_challenge", sha(verifier));
         q.put("code_challenge_method", "S256");
-        return (TEST == null ? "https://accounts.google.com/o/oauth2/v2/auth" : TEST + "/auth") + "?" + form(q);
+        return new Started((TEST == null ? "https://accounts.google.com/o/oauth2/v2/auth" : TEST + "/auth") + "?" + form(q), waiting.attempt);
     }
 
     /** The state value proves that this answer belongs to a sign-in started here. It works once. */
-    synchronized Granted finish(Map<String, String> query) throws IOException {
+    synchronized Waiting back(Map<String, String> query) {
         Waiting w = waiting;
         waiting = null;
-        if (w == null || System.currentTimeMillis() > w.until || !MessageDigest.isEqual(w.state.getBytes(), query.getOrDefault("state", "").getBytes())) throw new IllegalArgumentException("That sign-in has expired. Start again from Settings.");
+        if (w == null || System.currentTimeMillis() > w.until || !MessageDigest.isEqual(w.state.getBytes(), query.getOrDefault("state", "").getBytes())) throw new IllegalArgumentException("That sign-in has expired. Go back to jobHunt and start again.");
+        return w;
+    }
+
+    Granted gmail(Waiting w, Map<String, String> query) throws IOException {
         if (query.containsKey("error")) throw new IllegalArgumentException("Google sign-in was cancelled.");
         JsonNode r = token(Map.of("grant_type", "authorization_code", "code", query.getOrDefault("code", ""), "redirect_uri", back, "code_verifier", w.verifier), w.client);
         if (!r.path("scope").asText().contains("https://mail.google.com/")) throw new IllegalArgumentException("Gmail access was not ticked. Start again and allow it, so that jobHunt can find replies.");

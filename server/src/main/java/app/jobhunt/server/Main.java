@@ -22,6 +22,7 @@ public final class Main {
     private final Keys keys;
     private final Accounts accounts;
     private final Recruiters recruiters;
+    private final GoogleSignIn google;
 
     private Main(Config config) throws Exception {
         this.config = config;
@@ -29,6 +30,7 @@ public final class Main {
         keys = new Keys(config.data());
         accounts = new Accounts(config.data().resolve("accounts.db"), keys, new Mailer(config));
         recruiters = new Recruiters(config.data().resolve("recruiters.db"), keys);
+        google = new GoogleSignIn(config);
     }
 
     public static void main(String[] args) throws Exception {
@@ -117,6 +119,7 @@ public final class Main {
             case "POST /v1/verify": { var b = body(x); return accounts.verify(str(b, "ticket"), str(b, "code")); }
             case "POST /v1/resend": return accounts.resend(str(body(x), "ticket"), ip);
             case "POST /v1/login": { var b = body(x); return accounts.login(str(b, "email"), str(b, "password"), ip); }
+            case "POST /v1/google": { accounts.limitGoogle(ip); var b = body(x); return accounts.google(google.check(str(b, "code"), str(b, "verifier"), str(b, "redirect"))); }
             case "POST /v1/refresh": return accounts.refresh(str(body(x), "refresh"));
             case "POST /v1/logout": return accounts.logout(str(body(x), "refresh"));
             case "POST /v1/forgot": return accounts.forgot(str(body(x), "email"), ip);

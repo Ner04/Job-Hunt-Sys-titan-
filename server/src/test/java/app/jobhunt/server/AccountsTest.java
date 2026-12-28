@@ -40,6 +40,42 @@ class AccountsTest {
         assertNotNull(accounts.login("ASHA@b.co", PW, IP).get("access"));
         assertEquals("start_again", error(() -> accounts.verify(t, "000000")));
     }
+    private static GoogleSignIn.Who who(String id, String email, boolean owned) { return new GoogleSignIn.Who(id, email, "Asha Rao", owned); }
+    private static String idOf(Map<String, Object> session) { return (String) ((Map<?, ?>) session.get("user")).get("id"); }
+
+    @Test void googleMakesOneAccountWithoutAPassword() throws Exception {
+        String id = idOf(accounts.google(who("g1", "asha@gmail.com", true)));
+        assertEquals(id, idOf(accounts.google(who("g1", "renamed@gmail.com", true))));
+        assertEquals("login", error(() -> accounts.login("asha@gmail.com", "", IP)));
+        assertEquals("password", error(() -> accounts.delete(id, "", IP)));
+        String t = get(accounts.forgot("asha@gmail.com", IP), "ticket");
+        accounts.reset(t, code(), PW);
+        assertEquals(id, idOf(accounts.login("asha@gmail.com", PW, IP)));
+        assertEquals("password", error(() -> accounts.delete(id, "asha@gmail.com", IP)));
+    }
+    @Test void googleAccountIsDeletedByTypingItsEmail() throws Exception {
+        String id = idOf(accounts.google(who("g1", "asha@gmail.com", true)));
+        accounts.delete(id, "Asha@gmail.com", IP);
+        assertEquals("signed_out", error(() -> accounts.me(id)));
+    }
+    @Test void googleJoinsAnAccountOnlyWhenItRunsTheMailbox() throws Exception {
+        String id = idOf(member());
+        assertEquals("google", error(() -> accounts.google(who("g2", "asha@b.co", false))));
+        assertEquals(id, idOf(accounts.google(who("g1", "asha@b.co", true))));
+        assertEquals(id, idOf(accounts.login("asha@b.co", PW, IP)));
+    }
+    @Test void googleTokenMustBeForThisApp() throws Exception {
+        long later = java.time.Instant.now().getEpochSecond() + 600;
+        String good = "{'aud':'me','iss':'https://accounts.google.com','exp':" + later + ",'sub':'1','email':'A@gmail.com','email_verified':true,'name':'A'}";
+        assertEquals("a@gmail.com", GoogleSignIn.read(token(good), "me").email());
+        assertTrue(GoogleSignIn.read(token(good), "me").owned());
+        assertFalse(GoogleSignIn.read(token(good.replace("gmail.com", "yahoo.com")), "me").owned());
+        for (String bad : List.of(good.replace("'me'", "'other'"), good.replace("accounts.google.com", "evil.com"), good.replace("" + later, "1"), good.replace("true", "false")))
+            assertEquals("google", error(() -> GoogleSignIn.read(token(bad), "me")));
+        assertEquals("google", error(() -> GoogleSignIn.read("", "me")));
+    }
+    private static String token(String json) { return "x." + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(json.replace('\'', '"').getBytes()) + ".y"; }
+
     @Test void codeLocksAfterFiveWrongTries() throws Exception {
         String t = get(accounts.register("Asha", "asha@b.co", PW, IP), "ticket"), right = code(), wrong = right.equals("000000") ? "111111" : "000000";
         for (int i = 0; i < 5; i++) assertEquals("code", error(() -> accounts.verify(t, wrong)));

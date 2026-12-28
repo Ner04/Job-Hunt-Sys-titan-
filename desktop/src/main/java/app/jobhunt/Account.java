@@ -42,7 +42,7 @@ final class Account {
         Refused(int status, String code, String message) { super(message); this.status = status; this.code = code; }
     }
 
-    record User(String id, String email, String name) {}
+    record User(String id, String email, String name, boolean password) {}
 
     private static final Set<String> OPEN = Set.of("register", "verify", "resend", "login", "forgot", "reset");
     private static final long OFFLINE_SECONDS = 30L * 24 * 3600;
@@ -66,7 +66,7 @@ final class Account {
         try {
             JsonNode c = claims(session.path("access").asText(), session.path("jwks"));
             if (Instant.now().getEpochSecond() - session.path("checked").asLong() > OFFLINE_SECONDS) return null;
-            return new User(c.path("sub").asText(), c.path("email").asText(), c.path("name").asText());
+            return new User(c.path("sub").asText(), c.path("email").asText(), c.path("name").asText(), c.path("password").asBoolean(true));
         } catch (GeneralSecurityException | IOException | IllegalArgumentException e) { return null; }
     }
 
@@ -77,7 +77,15 @@ final class Account {
     /** Passes a sign-in step to the server. When it signs the person in, returns the new cookie under "cookie". */
     synchronized ObjectNode step(String name, JsonNode body) throws IOException {
         if (!OPEN.contains(name)) throw new Refused(404, "not_found", "Not found");
-        JsonNode r = call("POST", "/v1/" + name, body, null);
+        return enter(call("POST", "/v1/" + name, body, null));
+    }
+
+    /** Hands Google's one-time code to the server, which asks Google who it belongs to. */
+    synchronized ObjectNode google(String code, String verifier, String redirect) throws IOException {
+        return enter(call("POST", "/v1/google", JSON.createObjectNode().put("code", code).put("verifier", verifier).put("redirect", redirect), null));
+    }
+
+    private ObjectNode enter(JsonNode r) throws IOException {
         if (!r.has("access")) return (ObjectNode) r;
         byte[] raw = new byte[32];
         new SecureRandom().nextBytes(raw);
@@ -134,6 +142,7 @@ final class Account {
     }
 
     String server() { return server; }
+    boolean local() { return "127.0.0.1".equals(URI.create(server).getHost()); }
 
     /** Public information, or an empty object when the server cannot be reached. */
     JsonNode info(String path) {
