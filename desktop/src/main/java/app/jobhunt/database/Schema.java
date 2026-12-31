@@ -23,6 +23,8 @@ final class Schema {
             s.execute("CREATE TABLE IF NOT EXISTS mail(id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, at TEXT NOT NULL, addr TEXT, subject TEXT, kind TEXT NOT NULL, who TEXT, title TEXT, channel TEXT, reply INTEGER, n INTEGER, due TEXT, handled INTEGER NOT NULL DEFAULT 0)");
             s.execute("CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, due TEXT, who TEXT, mail_id INTEGER, job_id INTEGER, created TEXT NOT NULL, done TEXT, told INTEGER NOT NULL DEFAULT 0)");
             s.execute("CREATE TABLE IF NOT EXISTS answers(id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, q TEXT NOT NULL, a TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0)");
+            s.execute("CREATE TABLE IF NOT EXISTS resumes(id INTEGER PRIMARY KEY, name TEXT NOT NULL, file TEXT NOT NULL, words TEXT NOT NULL)");
+            s.execute("CREATE TABLE IF NOT EXISTS emails(id INTEGER PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, addr TEXT NOT NULL, who TEXT NOT NULL, company TEXT NOT NULL, title TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL, resume TEXT NOT NULL, job_id INTEGER)");
             s.execute("CREATE TABLE IF NOT EXISTS sent(job_id INTEGER PRIMARY KEY, at TEXT NOT NULL, answers TEXT NOT NULL)");
             try (var r = s.executeQuery("SELECT COUNT(*) FROM pragma_table_info('jobs') WHERE name='channel'")) {
                 if (r.next() && r.getInt(1) == 0) try (Statement a = db.createStatement()) { a.execute("ALTER TABLE jobs ADD COLUMN channel TEXT"); }

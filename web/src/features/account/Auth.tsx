@@ -44,7 +44,7 @@ function Code({ onFull }: { onFull?: (form: HTMLFormElement) => void }) {
   );
 }
 
-export function Auth({ onSignedIn }: { onSignedIn: (u: User) => void }) {
+export function Auth({ onSignedIn }: { onSignedIn: (u: User, note?: string) => void }) {
   const [step, setStep] = useState<Step>('login');
   const [email, setEmail] = useState('');
   const [ticket, setTicket] = useState('');
@@ -67,7 +67,7 @@ export function Auth({ onSignedIn }: { onSignedIn: (u: User) => void }) {
       const r = await post<Reply>('/auth/' + path, body);
       if (r.resendIn) setWait(r.resendIn);
       if (r.ticket) { setTicket(r.ticket); setOnScreen(!!r.onScreen); }
-      if (r.user) onSignedIn(r.user);
+      if (r.user) onSignedIn(r.user, step === 'reset' ? 'Password changed. Other devices were signed out.' : undefined);
       else if (next) move(next);
       else setNote('A new code is on its way.');
     } catch (e) {
@@ -114,7 +114,7 @@ export function Auth({ onSignedIn }: { onSignedIn: (u: User) => void }) {
         <form key={step} onSubmit={submit}>
           {step !== 'login' && <button type="button" className="back" onClick={() => move(step === 'verify' ? 'register' : step === 'reset' ? 'forgot' : 'login')}><ArrowLeft size={16} /> Back</button>}
           <h1>{title}</h1>
-          <p className="soft">{coded && onScreen ? <>Email is not set up yet, so the code is in the Terminal window that runs jobHunt.</> : coded ? <>If <b>{email}</b> can be used, a code is in its inbox. It works for 10 minutes.</> : sub}</p>
+          <p className="soft">{coded && onScreen ? <>Email is not set up yet, so the code is in the Terminal window that runs jobHunt.{step === 'reset' && ' If there is no code there, this email has no account.'}</> : coded ? step === 'reset' ? <>If <b>{email}</b> has an account, a code is on its way. Check spam too. It works for 10 minutes.</> : <>If <b>{email}</b> can be used, a code is on its way. Check spam too. It works for 10 minutes.</> : sub}</p>
           {google && (step === 'login' || step === 'register') && <>
             <button type="button" className="wide google" disabled={busy} onClick={asking ? stopAsking : withGoogle}>{!asking && <img src={google_} alt="" />}{asking ? 'Cancel Google sign-in' : 'Continue with Google'}</button>
             {asking && <p className="soft center" role="status">Finish signing in on the Google tab. This page will carry on by itself.</p>}

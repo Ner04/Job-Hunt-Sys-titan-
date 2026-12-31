@@ -159,7 +159,7 @@ public final class Resume {
         while (found.find()) links.add(found.group());
 
         var jobs = work(work);
-        var profile = new Profile(name(head), first(EMAIL, header, all), phone(header), city(header), pick(links, "(?i).*linkedin\\.com/in/[^/]+.*"), github(links), portfolio(links), skills(parts.getOrDefault("skills", List.of()), all), jobs, study(parts.getOrDefault("education", List.of())), "");
+        var profile = new Profile(name(head), first(EMAIL, header, all), phone(header), city(header), pick(links, "(?i).*linkedin\\.com/in/[^/]+.*"), github(links), portfolio(links), skills(parts.getOrDefault("skills", List.of()), all), jobs, projects(parts.getOrDefault("projects", List.of()), s.links), study(parts.getOrDefault("education", List.of())), "");
         return new Parsed(profile, years(jobs, all, today), role(jobs, all, profile.skills()), ranked(profile.skills(), all).stream().limit(8).toList());
     }
 
@@ -285,11 +285,57 @@ public final class Resume {
         return said.find() ? Double.parseDouble(said.group(1)) : 0;
     }
 
+    private static final Pattern GRADE = Pattern.compile("(?i)\\b(?:c?gpa|percentage|score|marks|aggregate)\\b\\s*[:=–-]?\\s*(\\d{1,3}(?:\\.\\d+)?\\s*%?(?:\\s*/\\s*\\d{1,3}(?:\\.\\d+)?)?)|\\b(\\d{1,2}(?:\\.\\d+)?(?:\\s*/\\s*\\d{1,2}(?:\\.\\d+)?)?)\\s*c?gpa\\b|\\b(\\d{2}(?:\\.\\d+)?\\s*%)");
+    /** Words that only stand in for a link. */
+    private static final Pattern LINK_WORD = Pattern.compile("(?i)\\s*[\\[(]\\s*(github|git|link|live|demo|code|source|repo|website|url)( (link|demo|repo|code))?\\s*[\\])]\\s*");
+
+    private static List<Profile.Project> projects(List<String> lines, List<String> links) {
+        var out = new ArrayList<Profile.Project>();
+        String name = null, tech = "";
+        var about = new ArrayList<String>();
+        for (int i = 0; i <= lines.size(); i++) {
+            String l = i < lines.size() ? lines.get(i) : null;
+            boolean bullet = l != null && BULLET.matcher(l).find();
+            // A long line that does not end its sentence carries on in the next one, even when that starts with a capital.
+            boolean wrapped = l != null && !bullet && !about.isEmpty() && (!headline(l) || (lines.get(i - 1).length() > 90 && !lines.get(i - 1).matches(".*[.;]$")));
+            if (bullet) about.add(BULLET.matcher(l).replaceFirst(""));
+            else if (wrapped) about.set(about.size() - 1, about.getLast() + " " + l);
+            else if (l != null && name != null && about.isEmpty()) { if (headline(l)) tech = tech.isEmpty() ? l : tech + ", " + l; else about.add(l); }
+            else {
+                if (name != null) out.add(new Profile.Project(name, tech, "", String.join("\n", about)));
+                if (l == null) break;
+                about.clear();
+                String[] two = titled(l);
+                name = two[0]; tech = two[1];
+            }
+        }
+        // Links are not part of the text, so they are given to projects only when there is exactly one for each.
+        var repos = links.stream().filter(u -> u.matches("(?i)https?://(www\\.)?(github|gitlab)\\.com/[^/]+/[^/]+/?")).distinct().toList();
+        if (repos.size() == out.size()) for (int i = 0; i < out.size(); i++) { var p = out.get(i); out.set(i, new Profile.Project(p.name(), p.tech(), full(repos.get(i)), p.about())); }
+        return out;
+    }
+
+    /** Splits "Ledger Service [GitHub] Java 21, Docker" into its name and what it was built with. */
+    private static String[] titled(String line) {
+        String l = RANGE.matcher(line).replaceAll(" ").strip();
+        String[] p = LINK_WORD.split(l, 2);
+        if (p.length < 2 || p[1].isBlank()) p = p[0].strip().split("\\s*\\|\\s*|\\s+[–—-]\\s+|\\s{2,}|\\t", 2);
+        if (p.length < 2 && p[0].contains(",")) {
+            int from = -1;
+            for (String[] s : SKILLS) { var m = word(s[0]).matcher(p[0]); if (m.find() && m.start() > 2 && (from < 0 || m.start() < from)) from = m.start(); }
+            if (from > 0 && Arrays.stream(p[0].substring(from).split(",")).filter(x -> known(x.replaceAll("[\\d.]+\\+?$", "").strip()) != null).count() >= 2) p = new String[] {p[0].substring(0, from), p[0].substring(from)};
+        }
+        java.util.function.UnaryOperator<String> clean = x -> LINK_WORD.matcher(x).replaceAll(" ").replaceAll("^[\\s|,:(–—-]+|[\\s|,:(–—-]+$", "").strip();
+        return new String[] {clean.apply(p[0]), p.length > 1 ? clean.apply(p[1]) : ""};
+    }
+
     private static List<Profile.Study> study(List<String> lines) {
         var out = new ArrayList<Profile.Study>();
-        String degree = "", school = "", years = "";
+        String degree = "", school = "", years = "", grade = "";
         for (String line : lines) {
             String l = BULLET.matcher(line).replaceFirst("");
+            var mark = GRADE.matcher(l);
+            String g = mark.find() ? (mark.group(1) != null ? mark.group(1) : mark.group(2) != null ? mark.group(2) : mark.group(3)).strip() : "";
             var when = Pattern.compile("(?:" + MON + "[ ,]*)?(?:19|20)\\d{2}(?:\\s*(?:-|–|—|to)\\s*(?:(?:" + MON + "[ ,]*)?(?:19|20)?\\d{2}|present))?", Pattern.CASE_INSENSITIVE).matcher(l);
             String y = when.find() ? when.group() : "";
             String rest = (y.isEmpty() ? l : l.replace(y, " ")).replaceAll("(?i)[|•·(,\\s–-]*\\b(c?gpa|percentage|score|marks|aggregate)\\b.*", "").replaceAll("[\\s,|(–—•·-]+$", "").strip();
@@ -299,28 +345,64 @@ public final class Resume {
                 else if (DEGREE.matcher(x).find()) d = d.isEmpty() ? x.strip() : d + ", " + x.strip();
             }
             // A second degree or school starts the next entry.
-            if ((!d.isEmpty() && !degree.isEmpty()) || (!c.isEmpty() && !school.isEmpty())) { out.add(new Profile.Study(school, degree, years)); degree = school = years = ""; }
+            if ((!d.isEmpty() && !degree.isEmpty()) || (!c.isEmpty() && !school.isEmpty())) { out.add(new Profile.Study(school, degree, years, grade)); degree = school = years = grade = ""; }
+            if (!g.isEmpty() && grade.isEmpty()) grade = g;
             if (!d.isEmpty()) degree = d;
             if (!c.isEmpty()) school = c;
             if (!y.isEmpty() && years.isEmpty() && !(degree + school).isEmpty()) years = y.replaceAll("\\s*(-|–|—|to)\\s*", " – ");
         }
-        if (!(degree + school).isEmpty()) out.add(new Profile.Study(school, degree, years));
+        if (!(degree + school).isEmpty()) out.add(new Profile.Study(school, degree, years, grade));
         return out;
     }
 
     /** Every skill this text names, in the spelling used everywhere else. */
     public static List<String> named(String text) { return skills(List.of(), text); }
 
+    private static Pattern word(String s) { return Pattern.compile("(?<![\\w.])" + Pattern.quote(s) + "(?!\\w|[ -](?:style|like)\\b)" + (s.equals("Spring") ? "(?! ?(boot|security))" : ""), Pattern.CASE_INSENSITIVE); }
+
+    /** The usual spelling of a skill, or null when it is not one we know. */
+    private static String known(String x) {
+        String bare = x.replaceFirst("(?i)^(apache|amazon|microsoft|google|oracle) (?=\\S)", "");
+        for (String t : List.of(x, bare)) for (String[] s : SKILLS) for (int k = 0; k < s.length; k++) if (k != 1 && s[k].equalsIgnoreCase(t)) return s[0];
+        return null;
+    }
+
+    private static final Pattern LABEL = Pattern.compile("^[A-Z][\\w &/,()+.-]{1,60}?\\s*:\\s*");
+
+    /** Everything written in the skills section, as it is written there. The person chose those words, so none are dropped. */
+    private static List<String> listed(List<String> section) {
+        boolean labels = section.stream().anyMatch(l -> LABEL.matcher(l).find());
+        var text = new StringBuilder();
+        for (int i = 0; i < section.size(); i++) {
+            String l = section.get(i), before = i == 0 ? "" : section.get(i - 1);
+            boolean start = BULLET.matcher(l).find() || LABEL.matcher(BULLET.matcher(l).replaceFirst("")).find();
+            boolean goesOn = !start && (labels || before.endsWith(",") || (before.contains(",") && before.length() > 90));
+            text.append(goesOn ? " " : "\n").append(LABEL.matcher(BULLET.matcher(l).replaceFirst("")).replaceFirst(""));
+        }
+        var out = new LinkedHashSet<String>();
+        for (String raw : text.toString().replace('(', ',').replace(')', ',').split("\\s*[,;|•·\\n\\t]\\s*")) {
+            String x = raw.replaceFirst("(?i)^(and|etc)\\b\\.?\\s*", "").replaceAll("^[\\s:–—-]+|[\\s.:–—-]+$", "").strip();
+            if (x.length() < 2 && !x.equals("C") && !x.equals("R") || x.length() > 50 || x.split("\\s+").length > 6 || !x.matches(".*\\p{L}.*")) continue;
+            String[] parts = x.split("\\s*/\\s*");
+            if (known(x) != null) out.add(known(x));
+            else if (parts.length > 1 && Arrays.stream(parts).allMatch(p -> known(p) != null)) for (String p : parts) out.add(known(p));
+            // "Java 17" is Java.
+            else if (known(x.replaceAll("\\s+[\\d.]+\\+?$", "")) != null) out.add(known(x.replaceAll("\\s+[\\d.]+\\+?$", "")));
+            else if (out.stream().noneMatch(x::equalsIgnoreCase)) out.add(x);
+        }
+        return List.copyOf(out);
+    }
+
     private static List<String> skills(List<String> section, String all) {
         String listed = String.join("\n", section);
-        var out = new LinkedHashSet<String>();
+        var out = new LinkedHashSet<String>(listed(section));
         for (String where : List.of(listed, all)) {
             var at = new TreeMap<Integer, String>();
             for (String[] s : SKILLS) {
                 // "Go" is also an everyday word, so it counts only in the skills list and with its capital.
                 if (s[0].equals("Go") && !Matcher.has("golang", where)) { var g = Pattern.compile("\\bGo\\b").matcher(listed); if (g.find()) at.putIfAbsent(g.start() * 200, "Go"); continue; }
                 int i = Integer.MAX_VALUE;
-                for (int k = 0; k < s.length; k++) if (k != 1) { var m = Pattern.compile("(?<![\\w.])" + Pattern.quote(s[k]) + "(?!\\w)" + (s[k].equals("Spring") ? "(?! ?(boot|security))" : ""), Pattern.CASE_INSENSITIVE).matcher(where); if (m.find()) i = Math.min(i, m.start()); }
+                for (int k = 0; k < s.length; k++) if (k != 1) { var m = word(s[k]).matcher(where); if (m.find()) i = Math.min(i, m.start()); }
                 if (i != Integer.MAX_VALUE) { int key = i * 200; while (at.containsKey(key)) key++; at.put(key, s[0]); }
             }
             out.addAll(at.values());

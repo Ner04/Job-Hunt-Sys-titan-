@@ -14,7 +14,7 @@ class QuestionTest {
     @TempDir Path dir;
 
     private static final Profile ME = new Profile("Asha Devi Rao", "a@x.com", "+91 98765 43210", "Noida", "https://linkedin.com/in/asha", "https://github.com/asha", "", List.of("Java"),
-            List.of(new Profile.Work("Northwind", "Engineer", "2023-08", "")), List.of(), "asha.pdf");
+            List.of(new Profile.Work("Northwind", "Engineer", "2023-08", "")), List.of(), List.of(), "asha.pdf");
 
     private static Question q(String name, String label, String kind, String... options) { return new Question(name, label, true, kind, List.of(options)); }
 
@@ -52,5 +52,18 @@ class QuestionTest {
         assertEquals("No, not now", Question.fits(visa, " no not now "));
         assertThrows(IllegalArgumentException.class, () -> Question.fits(visa, "No"));
         assertThrows(IllegalArgumentException.class, () -> Question.fits(q("q", "Notice", "text"), "  "));
+    }
+
+    @Test void draftsOnlyQuestionsThatNeedWriting() {
+        for (String l : List.of("Why do you want to join us?", "Describe a project you are proud of", "What makes you a good fit?")) assertTrue(Question.open(new Question("q", l, true, "text", List.of())), l);
+        assertTrue(Question.open(new Question("q", "Cover letter", true, "long", List.of())));
+        for (String l : List.of("Notice period", "Years of Java", "Current city")) assertFalse(Question.open(new Question("q", l, true, "text", List.of())), l);
+        for (String l : List.of("Explain your expected salary", "Describe your gender identity", "Why is your notice period long?")) assertFalse(Question.open(new Question("q", l, true, "long", List.of())), l);
+        assertFalse(Question.open(new Question("q", "Why us?", true, "one", List.of("A", "B"))));
+    }
+
+    @Test void asksForConsentEveryTime() {
+        for (String l : List.of("I acknowledge the privacy policy", "Do you agree to our terms?", "I consent to being contacted")) assertTrue(Question.consent(new Question("q", l, true, "one", List.of("Yes"))), l);
+        assertFalse(Question.consent(new Question("q", "Do you require visa sponsorship?", true, "one", List.of("Yes", "No"))));
     }
 }

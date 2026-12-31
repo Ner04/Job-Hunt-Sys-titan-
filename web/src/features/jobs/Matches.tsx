@@ -9,7 +9,7 @@ import { place, SaveButton, Start, useMark, useSearch } from './parts';
 
 const about = (j: Job) => [j.company, place(j.location), j.pay ?? 'salary not shown'].filter(Boolean).join(', ');
 
-const why = (j: Job) => [j.asked ? `${j.have} of ${plural(j.asked, 'skill')}` : '', j.min_years != null && `asks for ${j.min_years}+ years`, j.wanted && 'a company you want', !!j.reposted && 'posted again'].filter(Boolean).join(', ');
+const why = (j: Job) => [j.match != null && `${j.match}% match`, j.asked ? `${j.have} of ${plural(j.asked, 'skill')}` : '', j.min_years != null && `asks for ${j.min_years}+ years`, j.wanted && 'a company you want', !!j.reposted && 'posted again'].filter(Boolean).join(', ');
 
 export function Matches() {
   const { state, go, toast, refresh } = useShell();

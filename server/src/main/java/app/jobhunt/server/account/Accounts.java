@@ -74,6 +74,7 @@ public final class Accounts implements AutoCloseable {
     }
 
     private void limitSending(String email, String ip) {
+        mail.needed();
         limit.hit("send-ip " + ip, 20, 60);
         limit.hit("send " + email, 5, 60);
     }
@@ -91,7 +92,8 @@ public final class Accounts implements AutoCloseable {
             case "register" -> mail.send(email, code + " is your jobHunt code", "Your code is " + code + "\n\nEnter it in jobHunt to confirm this email address. It works for 10 minutes.\n\nIf you did not sign up, ignore this email. No account is created without the code.");
             case "reset" -> mail.send(email, code + " is your jobHunt password code", "Your code is " + code + "\n\nEnter it in jobHunt to choose a new password. It works for 10 minutes.\n\nIf you did not ask for this, ignore this email. Your password stays the same.");
             case "taken" -> mail.send(email, "You already have a jobHunt account", "Someone tried to sign up to jobHunt with this email, which already has an account.\n\nIf it was you, sign in instead, or choose \"Forgot password\". If not, you can ignore this email.");
-            default -> { } // Unknown address: say nothing, and the screen gives nothing away either.
+            // Unknown address: the screen gives nothing away. Only the owner, testing without email, is told in the server window.
+            default -> { if (mail.onScreen()) System.out.println("\nNo jobHunt account uses " + email + ", so there is no code.\n"); }
         }
     }
 
@@ -138,6 +140,7 @@ public final class Accounts implements AutoCloseable {
             if (u == null) throw new ApiError(400, "start_again", "Please start again.");
             run("UPDATE users SET password=? WHERE id=?", hash, u.get("id"));
             run("DELETE FROM sessions WHERE user_id=?", u.get("id")); // signs out every device
+            mail.send((String) c.get("email"), "Your jobHunt password was changed", "Your jobHunt password was just changed, and every device was signed out.\n\nIf this was not you, someone can read your email. Secure your email account first, then choose \"Forgot password\" in jobHunt.");
             return session((String) u.get("id"), UUID.randomUUID().toString());
         }
     }

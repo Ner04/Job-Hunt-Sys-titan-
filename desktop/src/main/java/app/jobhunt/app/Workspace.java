@@ -1,6 +1,8 @@
 package app.jobhunt.app;
 
+import app.jobhunt.account.Account;
 import app.jobhunt.account.Google;
+import app.jobhunt.ai.Ai;
 import app.jobhunt.applying.Applier;
 import app.jobhunt.common.Settings;
 import app.jobhunt.database.Database;
@@ -26,12 +28,13 @@ final class Workspace implements AutoCloseable {
     final Finder finder;
     final Gmail gmail;
     final Applier applier;
+    final Ai ai;
     final Path dir;
     private final Notifier notifier;
     private final ScheduledExecutorService clock = Executors.newSingleThreadScheduledExecutor(r -> { var t = new Thread(r, "clock"); t.setDaemon(true); return t; });
     private LocalDateTime mailTried = LocalDateTime.MIN;
 
-    Workspace(Path data, String userId, Notifier notifier, Supplier<Google.Client> google) throws SQLException, IOException {
+    Workspace(Path data, String userId, Account account, Notifier notifier, Supplier<Google.Client> google) throws SQLException, IOException {
         this.notifier = notifier;
         dir = data.resolve("users").resolve(userId);
         Files.createDirectories(dir);
@@ -42,7 +45,8 @@ final class Workspace implements AutoCloseable {
         store = new Stores(dir.resolve("jobhunt.db"));
         finder = new Finder(store.db, store.jobs, store.settings);
         gmail = new Gmail(store.db, store.mail, store.settings, dir, google);
-        applier = new Applier(store.applications, store.jobs, store.answers, store.profiles, store.settings, dir, notifier);
+        ai = new Ai(store.db, store.profiles, account::askSlowly);
+        applier = new Applier(store.applications, store.jobs, store.answers, store.profiles, store.settings, ai, store.resumes, dir, notifier);
         // Checks the clock instead of waiting for a set time, so work missed while the computer slept is done once it wakes.
         clock.scheduleWithFixedDelay(this::tick, 20, 60, TimeUnit.SECONDS);
     }

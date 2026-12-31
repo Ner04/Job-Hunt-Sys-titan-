@@ -7,6 +7,7 @@ import app.jobhunt.jobs.Boards;
 import app.jobhunt.jobs.JobStore;
 import app.jobhunt.jobs.Matcher;
 import app.jobhunt.notification.Reminders;
+import app.jobhunt.profile.Resumes;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.sql.SQLException;
@@ -26,6 +27,7 @@ public final class Applications {
     private final SettingsStore settings;
     private final JobStore jobs;
     private final Reminders reminders;
+    private final Resumes resumes;
 
     public static final List<String> STATUSES = List.of("new", "saved", "draft", "applied", "assessment", "interview", "offer", "rejected", "ignored");
 
@@ -35,10 +37,10 @@ public final class Applications {
 
     /** The person has already applied to the same company and title. */
     public static final class Duplicate extends RuntimeException {
-        Duplicate(String message) { super(message); }
+        public Duplicate(String message) { super(message); }
     }
 
-    public Applications(Database db, SettingsStore settings, JobStore jobs, Reminders reminders) { this.db = db; this.settings = settings; this.jobs = jobs; this.reminders = reminders; }
+    public Applications(Database db, SettingsStore settings, JobStore jobs, Reminders reminders, Resumes resumes) { this.resumes = resumes; this.db = db; this.settings = settings; this.jobs = jobs; this.reminders = reminders; }
 
     public Map<String, Object> job(long id) throws SQLException, IOException {
         synchronized (db) {
@@ -52,6 +54,8 @@ public final class Applications {
             String ready = db.get("prepare:" + id);
             if (ready != null) j.put("prepare", JSON.readTree(ready));
             j.put("openJobs", db.count("SELECT COUNT(*) AS n FROM jobs WHERE source=? AND board=? AND is_open=1", j.get("source"), j.get("board")));
+            j.put("resume", resumes.choice(j));
+            j.put("full", full((String) j.get("company"), j.get("applied_on") == null ? 0 : id));
             j.put("canFill", Boards.CAN_FILL.contains(j.get("source")));
             String word = Matcher.firstWord((String) j.get("company"));
             j.put("tasks", reminders.all().stream().filter(t -> t.get("done") == null && (id == (t.get("job_id") instanceof Number n ? n.longValue() : -1) || (t.get("who") instanceof String w && !word.isEmpty() && Matcher.firstWord(w).equals(word)))).toList());
@@ -67,7 +71,7 @@ public final class Applications {
             if (job == null) throw new IllegalArgumentException("That job is no longer in the tracker.");
             boolean sent = !NOT_SENT.contains(status);
             String appliedOn = (String) job.get("applied_on");
-            if (sent && appliedOn == null && !force) warnIfApplied((String) job.get("company"), (String) job.get("title"));
+            if (sent && appliedOn == null && !force) { warnIfApplied((String) job.get("company"), (String) job.get("title")); warnIfFull((String) job.get("company")); }
             if (sent && appliedOn == null) appliedOn = LocalDate.now().toString();
             if (!sent && !status.equals("ignored")) appliedOn = null;
             String on = appliedOn;
@@ -100,7 +104,7 @@ public final class Applications {
         else {
             try { on = (on.isEmpty() ? LocalDate.now() : LocalDate.parse(on)).toString(); }
             catch (DateTimeParseException e) { throw new IllegalArgumentException("Write the date as YYYY-MM-DD, such as 2026-12-25."); }
-            if (!force) warnIfApplied(company, title);
+            if (!force) { warnIfApplied(company, title); try { warnIfFull(company); } catch (IOException e) { throw new IllegalStateException(e); } }
         }
         db.run("INSERT INTO jobs(source,board,ext_id,company,title,location,url,description,posted,score,status,applied_on,notes,first_seen,channel) VALUES('manual','',?,?,?,?,?,'','',0,?,?,?,?,?)",
                 java.util.UUID.randomUUID().toString(), company, title, f.getOrDefault("location", ""), url, status, on, f.getOrDefault("notes", ""), Database.now(), channel(f.get("channel")));
@@ -168,7 +172,7 @@ public final class Applications {
 
     public List<Map<String, Object>> toApply() throws SQLException {
         synchronized (db) {
-            return db.rows("SELECT id, source, board, ext_id, company, title, min_years FROM jobs WHERE status IN ('saved','draft') AND source<>'manual' AND is_open=1 ORDER BY source<>'greenhouse', score DESC, id DESC");
+            return db.rows("SELECT id, source, board, ext_id, company, title, min_years, description FROM jobs WHERE status IN ('saved','draft') AND source<>'manual' AND is_open=1 ORDER BY source NOT IN ('greenhouse','lever','ashby'), score DESC, id DESC");
         }
     }
 
@@ -220,6 +224,22 @@ public final class Applications {
             db.put("prepare:" + id, json);
         }
     }
+
+    /** "10 open applications at Amazon..." when the person's own limit for this company is reached, or null. */
+    public String full(String company, long except) throws SQLException, IOException {
+        synchronized (db) {
+            String c = " " + Matcher.norm(company) + " ";
+            for (var cap : settings.load().caps().entrySet()) {
+                String name = " " + Matcher.norm(cap.getKey()) + " ";
+                if (!c.contains(name)) continue;
+                long open = db.rows("SELECT id, company FROM jobs WHERE status IN ('applied','assessment','interview') AND id<>?", except).stream().filter(r -> (" " + Matcher.norm((String) r.get("company")) + " ").contains(name)).count();
+                if (open >= cap.getValue()) return "You have " + open + (open == 1 ? " open application at " : " open applications at ") + company + ", and your limit is " + cap.getValue() + ".";
+            }
+            return null;
+        }
+    }
+
+    private void warnIfFull(String company) throws SQLException, IOException { String f = full(company, 0); if (f != null) throw new Duplicate(f); }
 
     private void warnIfApplied(String company, String title) throws SQLException {
         String on = appliedBefore(company, title);

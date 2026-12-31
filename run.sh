@@ -13,4 +13,6 @@ trap 'kill $SERVER 2>/dev/null' EXIT INT TERM
 sleep 2
 kill -0 $SERVER 2>/dev/null || { echo "The account server did not start. See the message above."; exit 1; }
 echo "Opening jobHunt at http://127.0.0.1:47821"
+# The app itself never needs these, so it does not get them.
+unset CLAUDE_API_KEY SMTP_PASSWORD GOOGLE_CLIENT_SECRET
 JOBHUNT_SERVER="http://127.0.0.1:${PORT:-8080}" java -jar desktop/target/app/jobhunt.jar

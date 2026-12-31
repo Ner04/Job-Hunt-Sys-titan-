@@ -19,7 +19,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** A Greenhouse application form: which questions it asks, and how to type the answers in. */
-public final class GreenhouseForm {
+public final class GreenhouseForm implements Form {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private static final String TEST = System.getenv("JOBHUNT_TEST_BASE");
@@ -119,14 +119,15 @@ public final class GreenhouseForm {
 
     public GreenhouseForm(Browser b) { this.b = b; }
 
-    public void open(String board, String id) throws IOException {
+    @Override public List<Question> open(String board, String id) throws IOException {
+        var questions = questions(board, id);
+        if (questions == null) return null;
         b.go(page(board, id));
-        for (int i = 0; i < 100; i++) { Browser.pause(300); if (b.run(READY).asBoolean()) { Browser.pause(700); return; } }
+        for (int i = 0; i < 100; i++) { Browser.pause(300); if (b.run(READY).asBoolean()) { Browser.pause(700); return questions; } }
         throw new IOException("The form did not open.");
     }
 
-    /** True when the page really shows the answer afterwards. */
-    public boolean fill(Question q, String answer) throws IOException {
+    @Override public boolean fill(Question q, String answer) throws IOException {
         // Greenhouse calls the place question "candidate-location" on the page.
         String id = q.name().equals("location") && b.run(VALUE, "location").isNull() ? "candidate-location" : q.name(), kind = b.run(FOCUS, id).asText(null);
         if (kind == null || kind.equals("null")) return false;
@@ -162,8 +163,7 @@ public final class GreenhouseForm {
         return click(b.run(CHOICE, id, choice, loose));
     }
 
-    /** Some forms ask for the country next to the phone number. */
-    public void country(String name) throws IOException { if (b.run(FOCUS, "country").asText("").equals("list")) pick("country", name, true, true); }
+    @Override public void country(String name) throws IOException { if (b.run(FOCUS, "country").asText("").equals("list")) pick("country", name, true, true); }
 
     /** The country a phone number belongs to, for the codes seen most often. */
     public static String country(Profile p) {
@@ -175,11 +175,11 @@ public final class GreenhouseForm {
 
     private static String digits(String s) { return s.replaceAll("\\D", ""); }
 
-    public void resume(Path file) throws IOException { b.attach("#resume, input[type=file][name*=resume]", file); Browser.pause(900); }
+    @Override public void resume(Path file) throws IOException { b.attach("#resume, input[type=file][name*=resume]", file); Browser.pause(900); }
 
-    public List<String> missing() throws IOException { var out = new ArrayList<String>(); b.run(MISSING).forEach(x -> out.add(x.asText())); return out; }
+    @Override public List<String> missing() throws IOException { var out = new ArrayList<String>(); b.run(MISSING).forEach(x -> out.add(x.asText())); return out; }
 
-    public boolean submit() throws IOException { return click(b.run(SUBMIT)); }
+    @Override public boolean submit() throws IOException { return click(b.run(SUBMIT)); }
 
-    public JsonNode result() throws IOException { return b.run(RESULT); }
+    @Override public JsonNode result() throws IOException { return b.run(RESULT); }
 }

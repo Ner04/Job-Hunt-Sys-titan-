@@ -156,6 +156,7 @@ public final class JobStore {
             String t = text;
             var want = asked.computeIfAbsent(id, x -> Resume.named(t));
             var have = want.stream().filter(k -> mine.stream().anyMatch(m -> m.equalsIgnoreCase(k))).toList();
+            j.put("match", Matcher.percent(have.size(), want.size(), (Integer) j.get("min_years"), s.myYears()));
             j.put("asked", want.size()); j.put("have", have.size());
             if (full) { j.put("haveSkills", have); j.put("lackSkills", want.stream().filter(k -> !have.contains(k)).toList()); }
             j.put("pay", Matcher.pay(text));

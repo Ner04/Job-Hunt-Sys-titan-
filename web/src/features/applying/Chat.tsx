@@ -11,9 +11,10 @@ function Question({ q }: { q: NonNullable<Apply['question']> }) {
   const send = async (t: string) => { setBusy(true); await act('answer', { text: t, remember: q.remember }); setBusy(false); };
   const quick = q.kind === 'one' && q.options.length <= 6 ? q.options : /notice period/i.test(q.label) && q.kind === 'text' ? ['30 days', '60 days', '90 days'] : [];
   return <footer role="alert"><div className="q">{q.label}</div>
+    {q.drafted && <div className="soft">AI wrote this draft from your resume. Check that every word is true.</div>}
     {!!quick.length && <div className="row near">{quick.map(o => <button key={o} disabled={busy} onClick={() => send(o)}>{o}</button>)}</div>}
-    {!(q.kind === 'one' && quick.length) && <form className={q.kind === 'text' || q.kind === 'one' ? 'send' : 'stack tight'} onSubmit={e => { e.preventDefault(); if (text.trim()) send(text); }}><AnswerBox q={q} value={text} onChange={setText} /><button className="main" disabled={busy || !text.trim()}>Answer</button></form>}
-    <div className="soft">{q.remember ? 'jobHunt remembers this for the next form.' : 'This is personal, so jobHunt does not save it.'}</div></footer>;
+    {!(q.kind === 'one' && quick.length) && <form className={!q.drafted && (q.kind === 'text' || q.kind === 'one') ? 'send' : 'stack tight'} onSubmit={e => { e.preventDefault(); if (text.trim()) send(text); }}><AnswerBox q={q.drafted ? { ...q, kind: 'long' } : q} value={text} onChange={setText} /><button className="main" disabled={busy || !text.trim()}>Answer</button></form>}
+    <div className="soft">{q.remember ? 'jobHunt remembers this for the next form.' : q.consent ? 'jobHunt asks this every time, because each company has its own terms.' : 'This is personal, so jobHunt does not save it.'}</div></footer>;
 }
 
 /** What the run is doing, line by line, and the only place where an application can be sent. */

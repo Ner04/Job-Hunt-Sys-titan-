@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@fontsource-variable/onest';
 import '@fontsource-variable/unbounded';
-import { Bell, Briefcase, Building2, ChartNoAxesColumn, Contact, Inbox as InboxIcon, Search, Settings2, Sun } from 'lucide-react';
+import { Bell, Briefcase, Building2, ChartNoAxesColumn, Contact, Gauge, Inbox as InboxIcon, Search, Send, Settings2, Sun } from 'lucide-react';
 import { Auth } from './features/account/Auth';
 import { Setup } from './features/account/Setup';
+import { AiUsagePage } from './features/ai/AiUsage';
 import { Chat } from './features/applying/Chat';
 import { CheckAnswers } from './features/applying/CheckAnswers';
 import { readySound, useBell } from './features/applying/bell';
@@ -14,6 +15,7 @@ import { JobsPage } from './features/jobs/JobsToFind';
 import { Matches } from './features/jobs/Matches';
 import { Inbox } from './features/mail/Inbox';
 import { Reminders } from './features/notification/Reminders';
+import { Emails } from './features/outreach/Emails';
 import { ProfilePage } from './features/profile/ProfilePage';
 import { SavedAnswers } from './features/profile/SavedAnswers';
 import { Recruiters } from './features/recruiters/Recruiters';
@@ -27,7 +29,7 @@ import { type Apply, type State, type User } from './shared/types';
 import { Badge, Dialog, Logo } from './shared/ui';
 import './styles/index.css';
 
-const NAV = [['today', 'Today', Sun], ['matches', 'Matches', Search], ['applications', 'Applications', Briefcase], ['inbox', 'Inbox', InboxIcon], ['reminders', 'Reminders', Bell], ['insights', 'What works', ChartNoAxesColumn], ['companies', 'Companies', Building2], ['recruiters', 'Recruiters', Contact], ['settings', 'Settings', Settings2]] as const;
+const NAV = [['today', 'Today', Sun], ['matches', 'Matches', Search], ['applications', 'Applications', Briefcase], ['inbox', 'Inbox', InboxIcon], ['reminders', 'Reminders', Bell], ['insights', 'What works', ChartNoAxesColumn], ['companies', 'Companies', Building2], ['emails', 'Emails', Send], ['recruiters', 'Recruiters', Contact], ['ai', 'AI usage', Gauge], ['settings', 'Settings', Settings2]] as const;
 
 /** Pages without a menu entry, and the entry they belong to. */
 const UNDER: Record<string, string> = { check: 'today', answers: 'profile', profile: 'profile', jobs: 'settings', job: 'matches' };
@@ -39,7 +41,7 @@ const IDLE: Apply = { on: false, paused: false, wait: '', at: 0, total: 0, sent:
 const pref = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } }, keep = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* only a preference */ } };
 
 function App() {
-  const [user, setUser] = useState<User | null>();
+  const [user, setUser] = useState<User | null>(), [hello, setHello] = useState('');
   useEffect(() => {
     get<{ user: User | null }>('/auth/me').then(r => setUser(r.user), () => setUser(null));
     const out = () => setUser(null);
@@ -47,10 +49,10 @@ function App() {
     return () => signedOut.removeEventListener('out', out);
   }, []);
   if (user === undefined) return null;
-  return user ? <Home key={user.id} onSignedOut={() => setUser(null)} /> : <Auth onSignedIn={u => { location.hash = 'today'; setUser(u); }} />;
+  return user ? <Home key={user.id} hello={hello} onSignedOut={() => setUser(null)} /> : <Auth onSignedIn={(u, note = '') => { location.hash = 'today'; setHello(note); setUser(u); }} />;
 }
 
-function Home({ onSignedOut }: { onSignedOut: () => void }) {
+function Home({ hello, onSignedOut }: { hello: string; onSignedOut: () => void }) {
   const [state, setState] = useState<State>(), [apply, setApply] = useState<Apply>(IDLE);
   const [page, setPage] = useState(here), [version, setVersion] = useState(0);
   const [message, setMessage] = useState(''), [question, setQuestion] = useState<{ text: string; yes: string; answer: (b: boolean) => void }>();
@@ -58,6 +60,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const list = useRef(''), busy = useRef(false), timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const toast = useCallback((t: string) => { setMessage(t); clearTimeout(timer.current); timer.current = setTimeout(() => setMessage(''), Math.max(3500, t.length * 60)); }, []);
+  useEffect(() => { if (hello) toast(hello); }, [hello, toast]);
   /** Replaces the screen's copy only when something changed, so typing and scrolling are left alone. */
   const took = useCallback((a: Apply) => setApply(o => {
     if (o.on && !a.on || a.sent !== o.sent || a.kept !== o.kept) setVersion(v => v + 1);
@@ -97,7 +100,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const [name, id, part] = page.split('/'), menu = name === 'job' ? part || list.current === 'applications' ? 'applications' : 'matches' : UNDER[name] ?? name, count: Record<string, number> = { matches: state.status.new ?? 0, inbox: state.inbox, reminders: state.tasks };
   if (name === 'matches' || name === 'applications') list.current = name;
   const answer = (b: boolean) => { question?.answer(b); setQuestion(undefined); };
-  const view: Record<string, React.ReactNode> = { today: <Today />, matches: <Matches />, applications: <Applications />, inbox: <Inbox />, reminders: <Reminders />, insights: <Insights />, companies: <Companies />, recruiters: <Recruiters />, settings: <SettingsPage onSignedOut={onSignedOut} />, profile: <ProfilePage />, answers: <SavedAnswers />, check: <CheckAnswers />, jobs: <JobsPage />, job: <JobPage key={id} id={+id} part={part} /> };
+  const view: Record<string, React.ReactNode> = { today: <Today />, matches: <Matches />, applications: <Applications />, inbox: <Inbox />, reminders: <Reminders />, insights: <Insights />, companies: <Companies />, emails: <Emails />, recruiters: <Recruiters />, ai: <AiUsagePage />, settings: <SettingsPage onSignedOut={onSignedOut} />, profile: <ProfilePage />, answers: <SavedAnswers />, check: <CheckAnswers />, jobs: <JobsPage />, job: <JobPage key={id} id={+id} part={part} /> };
   return (
     <ShellContext.Provider value={shell}>
       {state.setup || !state.profile ? <Setup /> : <div className="app">

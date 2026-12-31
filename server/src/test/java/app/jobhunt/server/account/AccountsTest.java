@@ -109,6 +109,7 @@ class AccountsTest {
         assertEquals("signed_out", error(() -> accounts.refresh(old)));
         assertEquals("login", error(() -> accounts.login("asha@b.co", PW, IP)));
         assertNotNull(accounts.login("asha@b.co", "a brand new one", IP));
+        assertTrue(sent.getLast().contains("password was changed"), "the owner is told");
     }
     @Test void slowsDownGuessing() throws Exception {
         member();
@@ -137,5 +138,15 @@ class AccountsTest {
         assertThrows(IllegalStateException.class, () -> Config.load(ready));
         ready.put("SUPPORT_EMAIL", "help@x.com");
         assertFalse(Config.load(ready).devMode());
+    }
+
+    @Test void saysSoWhenEmailIsBrokenAndTheSameForEveryone() throws Exception {
+        member();
+        var mail = new Mailer(Config.load(Map.of("SMTP_HOST", "127.0.0.1", "SMTP_PORT", "1", "MAIL_FROM", "a@b.co", "SUPPORT_EMAIL", "a@b.co")));
+        mail.check();
+        try (var other = new Accounts(dir.resolve("a.db"), keys, mail)) {
+            assertEquals("email", error(() -> other.forgot("asha@b.co", IP)));
+            assertEquals("email", error(() -> other.forgot("nobody@b.co", IP)));
+        }
     }
 }

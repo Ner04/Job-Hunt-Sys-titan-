@@ -9,7 +9,7 @@ public record Settings(int maxYears, Double myYears, List<String> titleAllow, Li
                        Map<String, Integer> keywords, boolean dailySearch, String dailyTime,
                        Boolean reminders, Boolean report, String reportTime, Boolean reportEmail, List<String> ignoreSenders,
                        List<String> roles, List<String> places, Double payNow, Double payLow, Double payHigh, List<String> types, List<String> fields, List<String> wanted,
-                       Integer dailyCap, Boolean bell, Boolean warn, Boolean askPay, Boolean askPersonal, Boolean askLong) {
+                       Integer dailyCap, Boolean bell, Boolean warn, Boolean askPay, Boolean askPersonal, Boolean askLong, Map<String, Integer> caps) {
 
     /** Fills in anything missing from settings saved by an older version. */
     public Settings {
@@ -30,6 +30,8 @@ public record Settings(int maxYears, Double myYears, List<String> titleAllow, Li
         if (askPay == null) askPay = true;
         if (askPersonal == null) askPersonal = true;
         if (askLong == null) askLong = true;
+        // Amazon turns down more than ten open applications at a time.
+        if (caps == null) caps = Map.of("Amazon", 10);
     }
 
     /** Throws IllegalArgumentException with a message fit for the screen. */
@@ -40,6 +42,7 @@ public record Settings(int maxYears, Double myYears, List<String> titleAllow, Li
         if (titleBlock == null || keywords == null) throw new IllegalArgumentException("Settings are incomplete.");
         for (Double pay : new Double[] {payNow, payLow, payHigh}) if (pay != null && (pay < 0 || pay > 10_000)) throw new IllegalArgumentException("Write salaries in lakhs a year, such as 20.");
         if (payLow != null && payHigh != null && payHigh <= payLow) throw new IllegalArgumentException("The higher salary should be more than the lower one.");
+        for (var c : caps.entrySet()) if (c.getKey().isBlank() || c.getValue() == null || c.getValue() < 1 || c.getValue() > 500) throw new IllegalArgumentException("Write each company limit as a name and a number, such as Amazon: 10.");
         if (dailyCap < 1 || dailyCap > 50) throw new IllegalArgumentException("Choose between 1 and 50 applications a day.");
         for (String t : new String[] {dailyTime, reportTime})
             if (t == null || !t.matches("([01]\\d|2[0-3]):[0-5]\\d")) throw new IllegalArgumentException("Use a 24-hour time such as 09:00.");

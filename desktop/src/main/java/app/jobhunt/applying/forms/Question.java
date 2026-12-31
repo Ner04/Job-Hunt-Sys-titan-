@@ -19,9 +19,16 @@ public record Question(String name, String label, boolean required, String kind,
             // These words point at one employer, so an answer given to another one must be looked at again.
             THIS_ONE = p("us|our|ours|we|here|this (role|company|position|job|team|opportunity)");
 
+    private static final Pattern OPEN = p("why|describe|tell us|explain|motivat\\w*|interests? you|excites you|proud\\w*|what makes you|how (would|did|have|do) you");
+
+    private static final Pattern CONSENT = p("acknowledge\\w*|consent\\w*|agree\\w*|certify|privacy (policy|notice|statement)|terms (and|&) conditions|terms of (use|service)");
+
     static boolean money(String label) { return MONEY.matcher(label).find(); }
 
     public static boolean personal(Question q) { return PERSONAL.matcher(q.label).find() || List.of("gender", "race", "hispanic_ethnicity", "veteran_status", "disability_status").contains(q.name); }
+
+    /** Agreeing to someone's terms. Asked every time and never remembered, because each company's terms are its own. */
+    public static boolean consent(Question q) { return CONSENT.matcher(q.label).find(); }
 
     /** Two questions with the same key get the same saved answer. Notice period and pay are asked in many wordings; anything else must match word for word. */
     public static String key(String label) {
@@ -34,7 +41,16 @@ public record Question(String name, String label, boolean required, String kind,
 
     /** Must the person look at this answer even though one is saved? */
     public static boolean askAgain(Question q, Settings s) {
-        return (s.askPay() && money(q.label)) || (s.askPersonal() && personal(q)) || (s.askLong() && q.kind.equals("long")) || THIS_ONE.matcher(q.label).find();
+        return (s.askPay() && money(q.label)) || (s.askPersonal() && personal(q)) || consent(q) || (s.askLong() && q.kind.equals("long")) || THIS_ONE.matcher(q.label).find();
+    }
+
+    /** About one employer, so an answer written for another one does not fit. */
+    public static boolean aboutThem(Question q) { return THIS_ONE.matcher(q.label).find(); }
+
+    /** Needs a written answer rather than a fact, so a draft can help. Facts, pay and personal questions are left to the person. */
+    public static boolean open(Question q) {
+        if (personal(q) || money(q.label) || NOTICE.matcher(q.label).find()) return false;
+        return q.kind.equals("long") || (q.kind.equals("text") && OPEN.matcher(q.label).find());
     }
 
     /** What the profile says, or null. Only for questions whose meaning is certain. */
@@ -43,12 +59,14 @@ public record Question(String name, String label, boolean required, String kind,
         String v = switch (q.name) {
             case "first_name" -> first;
             case "last_name" -> last;
+            case "name" -> p.name();
             case "email" -> p.email();
             case "phone" -> p.phone();
             case "location" -> p.city();
             default -> null;
         };
         if (v == null && q.kind.equals("text")) {
+            if (l.matches("(your )?(phone|mobile|contact)( number| no)?")) v = p.phone(); else if (l.matches("(your )?e ?mail( address| id)?")) v = p.email(); else
             if (l.matches("linkedin( (profile|url|link|profile url|profile link))*")) v = p.linkedin();
             else if (l.matches("github( (profile|url|link|profile url|profile link))*")) v = p.github();
             else if (l.matches("(personal )?(website|portfolio)( (or|and) (website|portfolio))?( (url|link))?")) v = p.portfolio();

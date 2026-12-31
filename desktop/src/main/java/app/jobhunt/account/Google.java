@@ -31,6 +31,7 @@ public final class Google {
 
     private static final String TEST = System.getenv("JOBHUNT_TEST_GOOGLE");
     private static final String TOKEN = TEST == null ? "https://oauth2.googleapis.com/token" : TEST + "/token";
+    private static final String REVOKE = TEST == null ? "https://oauth2.googleapis.com/revoke" : TEST + "/revoke";
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     public final String back;
@@ -76,6 +77,14 @@ public final class Google {
 
     public static String access(Client c, String refreshToken) throws IOException {
         return token(Map.of("grant_type", "refresh_token", "refresh_token", refreshToken), c).path("access_token").asText();
+    }
+
+    /** Cancels the permission at Google, so the key is worthless even if a copy exists. True when Google agreed. */
+    public static boolean revoke(String refreshToken) {
+        var req = HttpRequest.newBuilder(URI.create(REVOKE)).timeout(Duration.ofSeconds(20)).header("Content-Type", "application/x-www-form-urlencoded").POST(HttpRequest.BodyPublishers.ofString(form(Map.of("token", refreshToken)))).build();
+        try { return HTTP.send(req, HttpResponse.BodyHandlers.discarding()).statusCode() == 200; }
+        catch (IOException e) { return false; }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
     }
 
     private static JsonNode token(Map<String, String> fields, Client c) throws IOException {

@@ -3,6 +3,8 @@ package app.jobhunt.server;
 import app.jobhunt.server.account.Accounts;
 import app.jobhunt.server.account.GoogleSignIn;
 import app.jobhunt.server.account.Keys;
+import app.jobhunt.server.ai.Ai;
+import app.jobhunt.server.ai.Claude;
 import app.jobhunt.server.common.ApiError;
 import app.jobhunt.server.common.Config;
 import app.jobhunt.server.notification.Mailer;
@@ -30,14 +32,19 @@ public final class Main {
     private final Accounts accounts;
     private final Recruiters recruiters;
     private final GoogleSignIn google;
+    private final Ai ai;
+    private final Mailer mailer;
 
     private Main(Config config) throws Exception {
         this.config = config;
         Files.createDirectories(config.data());
         keys = new Keys(config.data());
-        accounts = new Accounts(config.data().resolve("accounts.db"), keys, new Mailer(config));
+        var mailer = new Mailer(config);
+        accounts = new Accounts(config.data().resolve("accounts.db"), keys, mailer);
+        this.mailer = mailer;
         recruiters = new Recruiters(config.data().resolve("recruiters.db"), keys);
         google = new GoogleSignIn(config);
+        ai = new Ai(config.data().resolve("ai.db"), new Claude(config.claudeUrl(), config.claudeKey(), config.aiModel()), config.aiUses(), config.aiBudget(), config.dollar());
     }
 
     public static void main(String[] args) throws Exception {
@@ -54,17 +61,20 @@ public final class Main {
         http.start();
         var daily = Executors.newSingleThreadScheduledExecutor(r -> { var t = new Thread(r, "backup"); t.setDaemon(true); return t; });
         daily.scheduleWithFixedDelay(() -> {
-            try { app.accounts.backup(config.data().resolve("backups")); app.recruiters.backup(config.data().resolve("backups")); } catch (Exception e) { e.printStackTrace(); }
+            try { app.accounts.backup(config.data().resolve("backups")); app.recruiters.backup(config.data().resolve("backups")); app.ai.backup(config.data().resolve("backups")); } catch (Exception e) { e.printStackTrace(); }
         }, 1, 60, TimeUnit.MINUTES);
         System.out.println("Account server ready on http://" + config.host() + ":" + config.port()
-                + (config.devMode() ? "\nEmail is not set up yet, so sign-up codes will appear in this window." : ""));
+                + (config.devMode() ? "\nEmail is not set up yet, so sign-up codes will appear in this window." : "")
+                + (config.claudeKey() == null ? "\nClaude is not connected. Add CLAUDE_API_KEY to .env to use AI drafts." : "\nClaude is connected, using " + config.aiModel() + "."));
+        Thread.startVirtualThread(app.mailer::check);
     }
 
     private static final String HELP = """
             recruiters import FILE.csv    Add or update contacts
             recruiters plan EMAIL DAYS    Give an account the Recruiter plan (0 days ends it)
             recruiters remove EMAIL       Take a recruiter out for good
-            recruiters report             Counts, people waiting for the plan, wrong addresses""";
+            recruiters report             Counts, people waiting for the plan, wrong addresses
+            ai report                     Tokens used and what they cost, for everyone together""";
 
     /** The owner's commands. They work while the server is running. */
     private int command(String[] a) throws Exception {
@@ -89,6 +99,7 @@ public final class Main {
                     for (Object id : (java.util.List<?>) s.get("waiting")) System.out.println("Wants the plan: " + accounts.me((String) id).get("email"));
                     for (Object e : (java.util.List<?>) s.get("wrong")) System.out.println("Reported wrong and hidden: " + e);
                 }
+                case "ai report 2" -> ai.report().forEach(System.out::println);
                 default -> { System.out.println(HELP); return 1; }
             }
             return 0;
@@ -102,7 +113,7 @@ public final class Main {
     private Object route(HttpExchange x) throws Exception {
         String ip = ip(x);
         switch (x.getRequestMethod() + " " + x.getRequestURI().getPath()) {
-            case "GET /health": accounts.check(); recruiters.check(); return Map.of("ok", true);
+            case "GET /health": accounts.check(); recruiters.check(); ai.check(); return Map.of("ok", true);
             case "GET /v1/config": {
                 var m = new LinkedHashMap<String, Object>();
                 m.put("support", config.support());
@@ -117,7 +128,11 @@ public final class Main {
             case "POST /v1/feedback": { String u = user(x); var b = body(x); return accounts.feedback(u, str(b, "message"), str(b, "details"), config.support()); }
             case "GET /v1/jwks": return keys.jwks();
             case "GET /v1/me": return accounts.me(user(x));
-            case "DELETE /v1/me": { String u = user(x); var done = accounts.delete(u, str(body(x), "password"), ip); recruiters.forget(u); return done; }
+            case "DELETE /v1/me": { String u = user(x); var done = accounts.delete(u, str(body(x), "password"), ip); recruiters.forget(u); ai.forget(u); return done; }
+            case "POST /v1/ai/usage": { String u = member(x); return ai.usage(u, str(body(x), "zone")); }
+            case "POST /v1/ai/post": { String u = member(x); return ai.post(u, body(x)); }
+            case "POST /v1/ai/referral": { String u = member(x); return ai.referral(u, body(x)); }
+            case "POST /v1/ai/answer": { String u = member(x); return ai.answer(u, body(x)); }
             case "POST /v1/recruiters/search": { String u = member(x); return recruiters.search(u, str(body(x), "q")); }
             case "POST /v1/recruiters/show": { String u = member(x); return recruiters.show(u, body(x).path("id").asLong()); }
             case "POST /v1/recruiters/wrong": { String u = member(x); return recruiters.wrong(u, body(x).path("id").asLong()); }

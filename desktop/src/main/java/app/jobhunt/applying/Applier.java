@@ -1,5 +1,8 @@
 package app.jobhunt.applying;
 
+import app.jobhunt.account.Account;
+import app.jobhunt.ai.Ai;
+import app.jobhunt.applying.forms.Form;
 import app.jobhunt.applying.forms.GreenhouseForm;
 import app.jobhunt.applying.forms.Question;
 import app.jobhunt.common.Settings;
@@ -10,6 +13,7 @@ import app.jobhunt.notification.Notifier;
 import app.jobhunt.profile.Answers;
 import app.jobhunt.profile.Profile;
 import app.jobhunt.profile.ProfileStore;
+import app.jobhunt.profile.Resumes;
 import app.jobhunt.tracker.Applications;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -43,6 +47,8 @@ public final class Applier implements AutoCloseable {
     private final Answers known;
     private final ProfileStore profiles;
     private final SettingsStore settings;
+    private final Ai ai;
+    private final Resumes resumes;
     private final Path dir;
     private final Notifier notifier;
     private final List<Map<String, Object>> log = new ArrayList<>();
@@ -54,14 +60,19 @@ public final class Applier implements AutoCloseable {
     private String wait = "", reply, helpText = "";
     private Question question;
     private String suggestion = "";
+    /** The suggestion was written by AI. */
+    private boolean drafted;
+    /** AI failed once in this run, so the other questions do not wait for it. */
+    private boolean aiDown;
     private Map<String, Object> job;
     private List<Answer> answers = List.of();
     private int at, total, sent, kept;
     private long version;
     private Browser browser;
+    private Form form;
 
-    public Applier(Applications applications, JobStore listings, Answers known, ProfileStore profiles, SettingsStore settings, Path dir, Notifier notifier) {
-        this.applications = applications; this.listings = listings; this.known = known; this.profiles = profiles; this.settings = settings;
+    public Applier(Applications applications, JobStore listings, Answers known, ProfileStore profiles, SettingsStore settings, Ai ai, Resumes resumes, Path dir, Notifier notifier) {
+        this.applications = applications; this.listings = listings; this.known = known; this.profiles = profiles; this.settings = settings; this.ai = ai; this.resumes = resumes;
         this.dir = dir; this.notifier = notifier; }
 
     // ---------- What the screen sees and does ----------
@@ -72,8 +83,8 @@ public final class Applier implements AutoCloseable {
         m.put("log", List.copyOf(log));
         m.put("help", helpText);
         if (job != null) m.put("job", Map.of("id", job.get("id"), "title", job.get("title"), "company", job.get("company")));
-        if (question != null) m.put("question", Map.of("name", question.name(), "label", question.label(), "kind", question.kind(), "options", question.options(), "suggestion", suggestion,
-                "remember", !Question.personal(question)));
+        if (question != null) m.put("question", Map.of("name", question.name(), "label", question.label(), "kind", question.kind(), "options", question.options(), "suggestion", suggestion, "drafted", drafted,
+                "remember", !Question.personal(question) && !Question.consent(question), "consent", Question.consent(question)));
         m.put("answers", answers.stream().map(a -> Map.of("name", a.q.name(), "label", a.q.label(), "kind", a.q.kind(), "options", a.q.options(), "required", a.q.required(), "value", a.value, "from", a.from, "used", a.used)).toList());
         return m;
     }
@@ -85,7 +96,7 @@ public final class Applier implements AutoCloseable {
         if (on) throw new IllegalArgumentException("jobHunt is already applying. Finish or stop that first.");
         Profile p = profiles.load();
         if (p == null || p.name().isBlank() || p.email().isBlank()) throw new IllegalArgumentException("Add your name and email under Profile first.");
-        if (resume() == null) throw new IllegalArgumentException("Add your resume under Profile first. Every form asks for it.");
+        if (!resumes.any()) throw new IllegalArgumentException("Add your resume under Profile first. Every form asks for it.");
         if (Browser.find() == null) throw new IllegalArgumentException("Install Google Chrome or Microsoft Edge first. jobHunt fills in forms there.");
         int left = settings.load().dailyCap() - applications.sentToday();
         if (left <= 0) throw new IllegalArgumentException("You have reached your limit of " + settings.load().dailyCap() + " applications for today. You can change it in Settings.");
@@ -93,7 +104,7 @@ public final class Applier implements AutoCloseable {
         if (id != null && !Boards.CAN_FILL.contains(jobs.getFirst().get("source"))) throw new IllegalArgumentException("jobHunt cannot fill in this company's form yet. Open the job page and apply there.");
         if (jobs.isEmpty()) throw new IllegalArgumentException("Save the jobs you like first. They wait under To apply.");
         if (id != null) applications.keep(id);
-        on = true; paused = stop = false; wait = ""; log.clear(); at = sent = kept = 0; answers = List.of(); question = null; job = null; total = jobs.size();
+        on = true; paused = stop = aiDown = false; wait = ""; log.clear(); at = sent = kept = 0; answers = List.of(); question = null; job = null; total = jobs.size();
         changed();
         worker = Thread.ofVirtual().name("applier").start(() -> run(jobs, left));
     }
@@ -105,20 +116,20 @@ public final class Applier implements AutoCloseable {
     public synchronized void answer(String text, boolean remember) throws SQLException {
         if (!wait.equals("ask")) return;
         String a = Question.fits(question, text);
-        if (remember && !a.isEmpty() && !Question.personal(question)) known.save(question.label(), a);
+        if (remember && !a.isEmpty() && !Question.personal(question) && !Question.consent(question)) known.save(question.label(), a);
         resolve(a);
     }
 
     /** From the page that lists every answer. The form on screen is changed before anything can be sent. */
     public void edit(String name, String text) throws IOException {
-        Answer a; Browser b;
+        Answer a; Form f;
         synchronized (this) {
             if (!wait.equals("review")) throw new IllegalArgumentException("This application is no longer waiting for you.");
             a = answers.stream().filter(x -> x.q.name().equals(name) && !x.q.kind().equals("file")).findFirst().orElseThrow(() -> new IllegalArgumentException("That answer cannot be changed here."));
-            b = browser;
+            f = form;
         }
         String v = Question.fits(a.q, text);
-        if (!new GreenhouseForm(b).fill(a.q, v)) throw new IllegalArgumentException("The form did not accept that. Change it in the browser window instead.");
+        if (!f.fill(a.q, v)) throw new IllegalArgumentException("The form did not accept that. Change it in the browser window instead.");
         synchronized (this) { a.value = v; a.from = "You"; changed(); }
     }
 
@@ -158,15 +169,11 @@ public final class Applier implements AutoCloseable {
         }
     }
 
-    private static Path existing(Path... files) { for (Path f : files) if (java.nio.file.Files.exists(f)) return f; return null; }
-    private Path resume() { return existing(dir.resolve("resume.pdf"), dir.resolve("resume.docx")); }
-
     /** A copy under the name the person gave it, since the employer sees that name. */
-    private Path named(Path file, String name) throws IOException {
-        String end = file.toString().endsWith(".pdf") ? ".pdf" : ".docx", clean = name.replaceAll("(?i)\\.(pdf|docx)$", "").replaceAll("[^\\p{L}\\p{N} ._-]", "").strip();
-        Path out = dir.resolve("outgoing").resolve((clean.isEmpty() ? "Resume" : clean) + end);
+    private Path named(Resumes.Pick r) throws IOException {
+        Path out = dir.resolve("outgoing").resolve(r.sendAs());
         java.nio.file.Files.createDirectories(out.getParent());
-        return java.nio.file.Files.copy(file, out, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        return java.nio.file.Files.copy(r.file(), out, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
     }
 
     private void run(List<Map<String, Object>> jobs, int left) {
@@ -209,31 +216,35 @@ public final class Applier implements AutoCloseable {
         say("log", "You have not applied here before");
         step();
         if (!Boards.CAN_FILL.contains(j.get("source"))) throw new NextJob("jobHunt cannot fill in this company's form yet. Open the job page and apply there.");
-        var questions = GreenhouseForm.questions(board, ext);
-        if (questions == null) { listings.closed(id); throw new NextJob("This job is no longer open."); }
-        say("log", "The job is still open");
+        String full = applications.full(company, id);
+        if (full != null) throw new NextJob("Skipped. " + full);
         Settings s = settings.load();
         Object years = j.get("min_years");
         if (years != null) say("log", "Asks for " + years + "+ years, and you have " + trim(s.myYears()));
         step();
         if (browser == null) browser = new Browser(dir.resolve("browser"));
-        var form = new GreenhouseForm(browser);
-        form.open(board, ext);
-        say("log", "Opened the application form");
+        var form = Form.of((String) j.get("source"), browser);
+        synchronized (this) { this.form = form; }
+        var questions = form.open(board, ext);
+        if (questions == null) { listings.closed(id); throw new NextJob("This job is no longer open."); }
+        say("log", "The job is still open, and its form is on screen");
 
         Profile p = profiles.load();
         var list = new ArrayList<Answer>();
         synchronized (this) { answers = list; }
         var done = new ArrayList<String>();
         var unknown = new ArrayList<Question>();
-        for (var q : questions) {
+        // The resume goes first, because some forms fill in boxes from it.
+        var order = new ArrayList<>(questions);
+        order.sort(java.util.Comparator.comparing(q -> !q.name().equals("resume")));
+        for (var q : order) {
             step();
             if (q.kind().equals("file")) {
                 if (q.name().equals("resume")) {
-                    Path file = resume();
-                    form.resume(named(file, p.resume()));
-                    put(list, new Answer(q, p.resume().isBlank() ? file.getFileName().toString() : p.resume(), "Profile", 0));
-                    say("log", "Attached " + (p.resume().isBlank() ? "your resume" : p.resume()));
+                    var r = resumes.pick(j);
+                    form.resume(named(r));
+                    put(list, new Answer(q, r.sendAs(), "Profile", 0));
+                    say("log", "Attached " + r.sendAs() + (r.why().isEmpty() ? "" : ", because " + r.why()));
                 } else if (q.required()) unknown.add(q);
                 else put(list, new Answer(q, "", "Empty", 0));
                 continue;
@@ -257,15 +268,17 @@ public final class Applier implements AutoCloseable {
             if (q.kind().equals("file")) { if (!help("This form also wants a file: " + q.label() + ". Attach it in the browser window, then carry on.", company)) { draft(id); return; } put(list, new Answer(q, "Attached by you", "You", 0)); continue; }
             var before2 = known.find(q.label());
             String hint = before2 != null ? (String) before2.get("a") : Question.key(q.label()).equals("expected salary") && s.payLow() != null ? trim(s.payLow()) : "";
+            boolean ours = false;
+            if ((hint.isEmpty() || Question.aboutThem(q)) && !aiDown && Question.open(q) && ai.on()) { String d = draft(q, j); if (!d.isEmpty()) { hint = d; ours = true; } step(); }
             while (true) {
-                synchronized (this) { question = q; suggestion = hint; }
+                synchronized (this) { question = q; suggestion = hint; drafted = ours; }
                 say("ask", Question.brief(q.label()));
                 String a = wait("ask", "jobHunt has a question", q.label());
                 say("me", a.replace("\n", ", "));
                 step();
                 if (form.fill(q, a)) { put(list, new Answer(q, a, "You", 0)); say("log", "Filled it in"); break; }
                 say("log", "The form did not accept that answer");
-                hint = a;
+                hint = a; ours = false;
             }
         }
         for (int tries = 0; ; tries++) {
@@ -291,8 +304,22 @@ public final class Applier implements AutoCloseable {
         send(form, id, company, list);
     }
 
+    /** A first draft for the person to correct, or nothing. A form never fails because AI did. */
+    private String draft(Question q, Map<String, Object> job) throws IOException, SQLException {
+        say("log", "Writing a draft answer");
+        try {
+            String text = ai.draft(q.label(), job).path("answer").asText();
+            if (text.isEmpty()) say("log", "Your resume does not answer this one");
+            return text;
+        } catch (Account.Refused e) {
+            aiDown = true;
+            say("log", "No draft this time. " + e.getMessage());
+            return "";
+        }
+    }
+
     /** Only the company's own "thank you" counts as sent. */
-    private void send(GreenhouseForm form, long id, String company, List<Answer> list) throws IOException, SQLException {
+    private void send(Form form, long id, String company, List<Answer> list) throws IOException, SQLException {
         for (int i = 0; ; i++) {
             Browser.pause(500);
             com.fasterxml.jackson.databind.JsonNode r;

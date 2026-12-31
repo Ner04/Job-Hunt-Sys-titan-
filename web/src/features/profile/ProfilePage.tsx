@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
-import { FileText } from 'lucide-react';
 import { get } from '../../shared/api';
 import { day, plural, safeUrl } from '../../shared/format';
 import { useAction, useData, useShell } from '../../shared/shell';
 import { type Profile, type Settings } from '../../shared/types';
 import { Badge, Card, Page } from '../../shared/ui';
 import { Details, EMPTY, merge, ResumeBox, saveProfile } from './Details';
+import { Resumes } from './Resumes';
 
 const month = (m: string) => m ? day(m + '-01', { month: 'short', year: 'numeric' }) : '';
 
@@ -35,10 +35,11 @@ export function ProfilePage() {
           <Card><div className="row"><Badge name={me.name || state.user.name} round /><div className="grow"><h2>{me.name || state.user.name}</h2><div className="soft">{[now?.title, me.city, plural(s.myYears, 'year')].filter(Boolean).join(', ')}</div></div></div>
             <dl className="pairs" style={{ marginTop: 16 }}>{facts.filter(f => f[1]).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl></Card>
           <Card title="Work">{!me.work.length && <p className="soft">Nothing here yet.</p>}<ul className="rows">{me.work.map((w, i) => <li key={i}><div className="grow"><b>{w.title}</b><div className="soft">{[w.company, w.from && `${month(w.from)} to ${w.to ? month(w.to) : 'now'}`].filter(Boolean).join(', ')}</div>{w.about && <p className="pre" style={{ marginTop: 8 }}>{w.about}</p>}</div></li>)}</ul></Card>
-          <Card title="Education">{!me.education.length && <p className="soft">Nothing here yet.</p>}<ul className="rows">{me.education.map((e, i) => <li key={i}><div className="grow"><b>{e.degree}</b><div className="soft">{[e.school, e.years].filter(Boolean).join(', ')}</div></div></li>)}</ul></Card>
+          {!!me.projects.length && <Card title="Projects"><ul className="rows">{me.projects.map((x, i) => <li key={i}><div className="grow"><b>{x.name}</b><div className="soft">{x.tech}</div>{x.link && <div>{link(x.link)}</div>}{x.about && <p className="pre" style={{ marginTop: 8 }}>{x.about}</p>}</div></li>)}</ul></Card>}
+          <Card title="Education">{!me.education.length && <p className="soft">Nothing here yet.</p>}<ul className="rows">{me.education.map((e, i) => <li key={i}><div className="grow"><b>{e.degree}</b><div className="soft">{[e.school, e.years, e.grade].filter(Boolean).join(', ')}</div></div></li>)}</ul></Card>
         </div>
         <div className="stack">
-          <Card title="Resume"><div className="row"><FileText size={24} className="gold" /><div className="grow"><b>{me.resume || 'No resume yet'}</b>{!me.resume && <div className="soft">Every application form asks for one.</div>}</div><button onClick={() => setP(me)}>{me.resume ? 'Replace' : 'Add'}</button></div></Card>
+          <Resumes main={me.resume} onReplace={() => setP(me)} />
           <Card title="Skills">{me.skills.length ? <div className="row near">{me.skills.map(k => <span className="chip" key={k}>{k}</span>)}</div> : <p className="soft">Nothing here yet.</p>}</Card>
           <Card title="Saved answers"><p className="soft">{plural(state.answers, 'answer')}, used to fill in forms.</p><div style={{ marginTop: 14 }}><button onClick={() => go('answers')}>See my answers</button></div></Card>
         </div>

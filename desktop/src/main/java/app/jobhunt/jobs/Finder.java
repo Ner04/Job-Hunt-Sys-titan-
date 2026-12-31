@@ -79,9 +79,9 @@ public final class Finder {
         all(list, b -> {
             String source = (String) b.get("source"), board = (String) b.get("board");
             try {
-                var found = boards.fetch(source, board);
+                var found = boards.fetch(source, board, s);
                 if (found == null) throw new IOException("This board no longer exists");
-                fresh.addAndGet(jobs.saveBoard(source, board, found, s));
+                fresh.addAndGet(jobs.saveBoard(source, board, found.jobs(), s));
             } catch (IOException e) {
                 failed.incrementAndGet();
                 jobs.boardFailed(source, board, e.getMessage() == null ? "Could not connect" : e.getMessage());
@@ -96,20 +96,23 @@ public final class Finder {
         var clean = new LinkedHashSet<String>();
         for (String n : names) {
             // Accept a pasted careers link as well as the bare board name.
-            String v = n.strip().replaceAll("^https?://(www\\.)?(job-boards|boards)(\\.eu)?\\.greenhouse\\.io/|^https?://jobs(\\.eu)?\\.lever\\.co/|^https?://jobs\\.ashbyhq\\.com/", "").replaceAll("[/?#].*", "");
+            var big = java.util.regex.Pattern.compile("^https?://([\\w-]+\\.wd\\d+)\\.myworkdayjobs\\.com/(?:[a-z]{2}-[A-Za-z]{2}/)?([\\w-]+)").matcher(n.strip());
+            if (big.find()) { clean.add(big.group(1) + "/" + big.group(2)); continue; }
+            String v = n.strip().replaceAll("^https?://(www\\.)?(job-boards|boards)(\\.eu)?\\.greenhouse\\.io/|^https?://jobs(\\.eu)?\\.lever\\.co/|^https?://jobs\\.ashbyhq\\.com/|^https?://(jobs|careers)\\.smartrecruiters\\.com/", "").replaceAll("[/?#].*", "");
             if (!v.isBlank() && v.length() <= 80) clean.add(v);
         }
         if (clean.isEmpty()) throw new IllegalArgumentException("Type at least one company board name.");
         return start("Looking for company job boards", () -> {
             var pairs = new ArrayList<String[]>();
-            for (String n : clean) for (String src : Boards.SOURCES) pairs.add(new String[] {src, n});
+            for (String n : clean) if (n.contains("/")) pairs.add(new String[] {"workday", n}); else for (String src : Boards.SOURCES) pairs.add(new String[] {src, n});
+            Settings s = settings.load();
             var found = new LinkedHashSet<String>();
             var errors = new AtomicInteger();
             all(pairs, p -> {
                 try {
-                    var list = boards.fetch(p[0], p[1]);
-                    if (list != null && !list.isEmpty()) {
-                        jobs.addBoard(p[0], p[1], list.size());
+                    var list = boards.fetch(p[0], p[1], s);
+                    if (list != null && list.total() > 0) {
+                        jobs.addBoard(p[0], p[1], list.total());
                         synchronized (found) { found.add(p[1]); }
                     }
                 } catch (IOException e) { errors.incrementAndGet(); }

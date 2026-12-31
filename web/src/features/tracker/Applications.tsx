@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Plus, Upload } from 'lucide-react';
 import { api, post } from '../../shared/api';
-import { CHANNEL, iso, STATUS, when } from '../../shared/format';
+import { cap, CHANNEL, iso, STATUS, when } from '../../shared/format';
 import { useAction, useData, useDuplicateCheck, useShell } from '../../shared/shell';
 import { type Job } from '../../shared/types';
 import { Badge, Card, Dialog, Field, Page, Row, values } from '../../shared/ui';
@@ -33,6 +33,7 @@ export function Applications() {
           {list.length > show.length && <button className="quiet" onClick={() => setMore([...more, name])}>Show {list.length - show.length} more</button>}
           {!list.length && <p className="soft">{none}</p>}
         </section>); })}</div>}
+      <Likely />
       {!!done.length && <Card title={`Closed, ${done.length}`} side={<button className="link see" onClick={() => setClosed(!closed)}>{closed ? 'Hide' : 'Show'}</button>}>{closed && <ul className="rows">{done.map(j => <li key={j.id}><Row mark={<Badge name={j.company} />} title={j.title} sub={`${j.company}, ${STATUS[j.status].toLowerCase()}`} open={() => go('job/' + j.id)} /></li>)}</ul>}</Card>}
       {adding && <AddJob onClose={() => setAdding(false)} />}
     </Page>
@@ -53,4 +54,13 @@ function AddJob({ onClose }: { onClose: () => void }) {
       </form>
     </Dialog>
   );
+}
+
+type Chance = { id: number; company: string; title: string; status: string; chance: 'Strong' | 'Fair' | 'Low'; why: string };
+
+function Likely() {
+  const { go } = useShell(), [all] = useData<Chance[]>('/likely');
+  if (!all || all.length < 2) return null;
+  return <Card title="Most likely to call you"><ul className="rows">{all.slice(0, 5).map(j => <li key={j.id}><Row mark={<Badge name={j.company} />} title={j.title} sub={j.company} open={() => go('job/' + j.id)}><div style={{ fontSize: 14.5, marginTop: 2 }}>{cap(j.why)}</div></Row><span className={'chip' + (j.chance === 'Strong' ? ' good' : j.chance === 'Fair' ? '' : ' plain')}>{j.chance}</span></li>)}</ul>
+    <p className="soft" style={{ marginTop: 12 }}>A rough order from your match, how you applied and how long ago. Not a promise.</p></Card>;
 }

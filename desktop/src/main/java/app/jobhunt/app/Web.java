@@ -37,7 +37,7 @@ import java.util.concurrent.TimeUnit;
 public final class Web {
     private static final Map<String, String> TYPES = Map.of("html", "text/html; charset=utf-8", "js", "text/javascript; charset=utf-8", "css", "text/css; charset=utf-8", "woff2", "font/woff2", "svg", "image/svg+xml", "png", "image/png");
     private static final int MAX_BODY = 5_000_000;
-    private static final String COOKIE = "jobhunt";
+    private static final String COOKIE = "jobhunt", DONE = "You can close this tab and go back to jobHunt.";
     private final ObjectMapper json = new ObjectMapper();
     private final Account account;
     private final Path data;
@@ -87,7 +87,7 @@ public final class Web {
     private synchronized void openWorkspace() throws IOException, SQLException {
         close();
         var user = account.user();
-        if (user != null) work = new Workspace(data, user.id(), notifier, this::googleClient);
+        if (user != null) work = new Workspace(data, user.id(), account, notifier, this::googleClient);
     }
 
     synchronized void close() {
@@ -248,6 +248,19 @@ public final class Web {
             case "POST /api/inbox/#": { JsonNode b = json.readTree(body(x)); store.mail.handle(id(path), b.path("action").asText(), b.path("title").asText(null)); return Map.of("ok", true); }
             case "POST /api/recruiters/search", "POST /api/recruiters/show", "POST /api/recruiters/wrong", "POST /api/recruiters/interest":
                 return account.ask("/v1" + path.substring(4), json.readTree(body(x)));
+            case "GET /api/resumes": return store.resumes.all();
+            case "POST /api/resumes": store.resumes.add(query.get("name"), query.get("words"), bytes(x)); return store.resumes.all();
+            case "PUT /api/resumes/#": { JsonNode b = json.readTree(body(x)); store.resumes.change(id(path), b.path("name").asText(), b.path("words").asText()); return store.resumes.all(); }
+            case "DELETE /api/resumes/#": store.resumes.remove(id(path)); return store.resumes.all();
+            case "POST /api/resumes/for/#": { JsonNode b = json.readTree(body(x)); store.resumes.choose(id(path), b.hasNonNull("resume") ? b.get("resume").asLong() : null); return Map.of("ok", true); }
+            case "GET /api/likely": return store.insights.likely();
+            case "GET /api/outreach": return store.outreach.all();
+            case "POST /api/outreach/post": return store.outreach.post(json.readTree(body(x)).path("text").asText(), w.ai);
+            case "POST /api/outreach/referral": return store.outreach.referral(json.readTree(body(x)), w.ai);
+            case "POST /api/outreach/send": return store.outreach.send(json.readTree(body(x)), w.gmail);
+            case "GET /api/ai": return w.ai.usage();
+            case "POST /api/ai": w.ai.turn(json.readTree(body(x)).path("on").asBoolean()); return Map.of("ok", true);
+            case "POST /api/ai/try": return w.ai.draft(json.readTree(body(x)).path("question").asText(), null);
             case "GET /api/insights": return store.insights.read();
             case "POST /api/gmail": { JsonNode b = json.readTree(body(x)); w.gmail.connect(b.path("email").asText(), b.path("password").asText()); return w.gmail.status(); }
             case "POST /api/gmail/sync": w.gmail.sync(); return w.gmail.status();
@@ -267,31 +280,43 @@ public final class Web {
 
     /** Where Google sends the person back to. The one-time state checked in Google.back stands in for the cookie. */
     private void googleBack(HttpExchange x) throws IOException {
+        boolean ok = false;
         String text;
         try {
             var query = query(x.getRequestURI().getRawQuery());
             var waiting = google.back(query);
-            if (waiting.attempt() != null) { write(x, 200, "text/html; charset=utf-8", message(finishSignIn(waiting, query))); return; }
+            if (waiting.attempt() != null) {
+                String problem = finishSignIn(waiting, query);
+                write(x, 200, "text/html; charset=utf-8", problem == null ? message(true, "You are signed in", DONE) : message(false, "Not signed in", problem));
+                return;
+            }
             var granted = google.gmail(waiting, query);
             Workspace w = work;
             if (w == null) throw new IllegalArgumentException("Sign in to jobHunt first, then connect Gmail.");
             w.gmail.connect(granted);
-            text = "Gmail is connected. You can close this tab and go back to jobHunt.";
+            ok = true;
+            text = DONE;
         } catch (IllegalArgumentException e) { text = e.getMessage(); }
         catch (IOException | SQLException e) { e.printStackTrace(); text = "Gmail could not be connected. Go back to jobHunt and try again."; }
-        write(x, 200, "text/html; charset=utf-8", message(text));
+        write(x, 200, "text/html; charset=utf-8", message(ok, ok ? "Gmail is connected" : "That did not work", text));
     }
 
-    private static byte[] message(String text) {
-        return ("<!doctype html><meta charset=utf-8><title>jobHunt</title><h1>jobHunt</h1><p>" + text + "</p>").getBytes(StandardCharsets.UTF_8);
+    /** What the browser tab shows after Google sends the person back. Only fixed texts from this app are shown. */
+    private static byte[] message(boolean ok, String title, String text) {
+        return """
+                <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>jobHunt</title>
+                <link rel="icon" href="/assets/icon.svg"><link rel="stylesheet" href="/assets/index.css">
+                <main class="returned"><section class="card"><img src="/assets/icon.svg" alt="" width="56" height="56"><h1>%s</h1><p class="%s">%s</p></section></main></html>
+                """.formatted(title, ok ? "soft" : "error", text).getBytes(StandardCharsets.UTF_8);
     }
 
+    /** Null when it worked, otherwise what went wrong. */
     private String finishSignIn(Google.Waiting w, Map<String, String> query) {
         try {
             if (query.containsKey("error")) throw new Account.Refused(400, "google", "Google sign-in was cancelled.");
             signIn = new SignIn(w.attempt(), account.google(query.getOrDefault("code", ""), w.verifier(), google.back), null);
             openWorkspace();
-            return "You are signed in. You can close this tab and go back to jobHunt.";
+            return null;
         } catch (Account.Refused e) { signIn = new SignIn(w.attempt(), null, e); return e.getMessage(); }
         catch (IOException | SQLException e) {
             e.printStackTrace();

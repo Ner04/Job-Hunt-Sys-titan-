@@ -164,13 +164,27 @@ public final class Account {
         }
     }
 
+    /** Like ask, for answers that take a while. The rest of the app keeps working in the meantime. */
+    public JsonNode askSlowly(String path, JsonNode body) throws IOException {
+        String token = token();
+        if (token == null) throw new Refused(401, "signed_out", "Please sign in again.");
+        try { return call("POST", path, body, token, 60); }
+        catch (Refused e) {
+            if (e.status != 401 || !renew()) throw e;
+            return call("POST", path, body, token(), 60);
+        }
+    }
+    private synchronized String token() { return session == null ? null : session.path("access").asText(); }
+
     private void forget() {
         session = null;
         try { Files.deleteIfExists(file); } catch (IOException e) { e.printStackTrace(); }
     }
 
-    private JsonNode call(String method, String path, JsonNode body, String bearer) throws IOException {
-        var req = HttpRequest.newBuilder(URI.create(server + path)).timeout(Duration.ofSeconds(20)).header("Content-Type", "application/json")
+    private JsonNode call(String method, String path, JsonNode body, String bearer) throws IOException { return call(method, path, body, bearer, 20); }
+
+    private JsonNode call(String method, String path, JsonNode body, String bearer, int seconds) throws IOException {
+        var req = HttpRequest.newBuilder(URI.create(server + path)).timeout(Duration.ofSeconds(seconds)).header("Content-Type", "application/json")
                 .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body.toString()));
         if (bearer != null) req.header("Authorization", "Bearer " + bearer);
         HttpResponse<String> r;

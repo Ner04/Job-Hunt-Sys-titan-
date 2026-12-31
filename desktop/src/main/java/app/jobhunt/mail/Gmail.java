@@ -66,7 +66,8 @@ public final class Gmail {
     }
 
     public void connect(Google.Granted g) throws SQLException, IOException {
-        disconnect();
+        // Only forgets the old key. Cancelling it at Google would cancel the new one too when both are for the same address.
+        forget();
         secrets.save(g.email(), g.refreshToken());
         db.put("gmail_auth", "google");
         db.put("gmail", g.email());
@@ -84,7 +85,18 @@ public final class Gmail {
         return Google.access(c, saved);
     }
 
+    /** Forgets the key here and, when it came from Google, cancels it there as well. */
     public void disconnect() throws SQLException {
+        String e = db.get("gmail");
+        if (e != null && viaGoogle()) try {
+            String key = secrets.load(e);
+            // In the background, so that disconnecting also works without internet.
+            if (key != null) Thread.ofPlatform().start(() -> { if (!Google.revoke(key)) System.err.println("Google was not told that Gmail is disconnected. It can also be removed at myaccount.google.com/connections."); });
+        } catch (IOException x) { System.err.println("The saved Gmail key could not be read: " + x.getMessage()); }
+        forget();
+    }
+
+    private void forget() throws SQLException {
         String e = db.get("gmail");
         if (e != null) secrets.remove(e);
         db.put("gmail", null);
@@ -185,23 +197,39 @@ public final class Gmail {
     /** Only ever to the person's own address. */
     public void sendToSelf(String subject, String text) throws SQLException, IOException, MessagingException {
         String email = db.get("gmail");
-        if (email == null) return;
+        if (email != null) send(email, "", subject, text, null, null);
+    }
+
+    /** One email, which the person has read and pressed Send on. */
+    public void send(String to, String name, String subject, String text, Path file, String fileName) throws SQLException, IOException, MessagingException {
+        String email = db.get("gmail"), test = System.getenv("JOBHUNT_TEST_SMTP");
+        if (email == null) throw new IllegalArgumentException("Connect Gmail under Settings first. The email goes out from your own address.");
         var p = new Properties();
-        p.put("mail.smtp.ssl.enable", "true");
+        p.put("mail.smtp.ssl.enable", String.valueOf(test == null));
         p.put("mail.smtp.ssl.checkserveridentity", "true");
         p.put("mail.smtp.connectiontimeout", "15000");
         p.put("mail.smtp.timeout", "30000");
-        p.put("mail.smtp.auth", "true");
+        p.put("mail.smtp.auth", String.valueOf(test == null));
         if (viaGoogle()) p.put("mail.smtp.auth.mechanisms", "XOAUTH2");
         var session = Session.getInstance(p);
         var m = new MimeMessage(session);
-        m.setFrom(new InternetAddress(email));
-        m.setRecipient(Message.RecipientType.TO, new InternetAddress(email));
+        m.setFrom(name.isBlank() ? new InternetAddress(email) : new InternetAddress(email, name, "UTF-8"));
+        m.setRecipient(Message.RecipientType.TO, new InternetAddress(to, true));
         m.setSubject(subject, "UTF-8");
-        m.setText(text, "UTF-8");
+        if (file == null) m.setText(text, "UTF-8");
+        else {
+            var words = new jakarta.mail.internet.MimeBodyPart();
+            words.setText(text, "UTF-8");
+            var resume = new jakarta.mail.internet.MimeBodyPart();
+            resume.attachFile(file.toFile());
+            resume.setHeader("Content-Type", fileName.endsWith(".pdf") ? "application/pdf" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+            resume.setFileName(jakarta.mail.internet.MimeUtility.encodeText(fileName, "UTF-8", null));
+            m.setContent(new jakarta.mail.internet.MimeMultipart(words, resume));
+        }
+        m.setSentDate(new Date());
         m.saveChanges();
         try (Transport t = session.getTransport("smtp")) {
-            t.connect("smtp.gmail.com", 465, email, key(email));
+            if (test == null) t.connect("smtp.gmail.com", 465, email, key(email)); else t.connect("127.0.0.1", Integer.parseInt(test), email, "test");
             t.sendMessage(m, m.getAllRecipients());
         }
     }

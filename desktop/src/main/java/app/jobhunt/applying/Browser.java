@@ -126,7 +126,7 @@ public final class Browser implements AutoCloseable {
         catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) { throw new IOException(open() ? "The browser did not answer." : "The browser window was closed."); }
     }
 
-    boolean open() { return process.isAlive() && !socket.isInputClosed(); }
+    public boolean open() { return process.isAlive() && !socket.isInputClosed(); }
 
     public void go(String url) throws IOException {
         JsonNode r = call("Page.navigate", JSON.createObjectNode().put("url", url));

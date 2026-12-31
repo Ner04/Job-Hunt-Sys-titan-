@@ -5,6 +5,7 @@ There are two programs and one set of screens. A feature has the same name in al
     server/   app/jobhunt/server/    runs online, shared by everyone
       account/        sign up, login, email codes, Google, tokens
       recruiters/     recruiter contacts and monthly limits
+      ai/             drafts from Claude (Claude), tokens, costs and limits (Ai)
       notification/   emails we send
       database/       the connection and backups
       common/         settings from .env, errors, rate limits
@@ -12,10 +13,12 @@ There are two programs and one set of screens. A feature has the same name in al
 
     desktop/  app/jobhunt/           runs on each person's computer
       applying/       the run (Applier) and the browser window (Browser)
-        forms/        questions and answers (Question), Greenhouse forms (GreenhouseForm)
+        forms/        questions and answers (Question), Greenhouse (GreenhouseForm), Lever and Ashby (PageForm, resources/forms)
       jobs/           job boards, search, matching, companies
       tracker/        applications, history, CSV, what works
-      profile/        resume reading, details, saved answers
+      ai/             asks the server for drafts, on or off
+      outreach/       emails to recruiters, referral messages
+      profile/        resume reading, several resumes, details, saved answers
       mail/           Gmail, email rules, the inbox
       notification/   alerts, reminders, daily report
       account/        sign-in on this computer, Google, stored keys
@@ -24,7 +27,7 @@ There are two programs and one set of screens. A feature has the same name in al
       app/            start-up, the local web API, one person's workspace
 
     web/src/                         the screens
-      features/       applying, jobs, tracker, profile, mail, notification, account, recruiters, today, settings
+      features/       ai, applying, jobs, outreach, tracker, profile, mail, notification, account, recruiters, today, settings
       shared/         API calls, types, dates and words, buttons and cards
       styles/         colours (theme), then everything else
 
@@ -42,7 +45,7 @@ There are two programs and one set of screens. A feature has the same name in al
 | New thing | Place |
 |---|---|
 | Payment: plans, checkout, invoices | `server/.../payment/` and `web/src/features/payment/`. The desktop app only asks the server whether a plan is active |
-| Lever or Ashby forms | `desktop/.../applying/forms/`, next to `GreenhouseForm` |
+| Forms of another job board | `desktop/.../applying/forms/`: a class that is a `Form`, and its name in `Boards.CAN_FILL` |
 | Another job board | `desktop/.../jobs/Boards` |
 | Receipts and other emails | `server/.../notification/` |
 | Phone or desktop alerts | `desktop/.../notification/` |

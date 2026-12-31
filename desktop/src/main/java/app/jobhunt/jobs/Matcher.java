@@ -49,6 +49,17 @@ public final class Matcher {
         return years == null ? "unknown" : "good";
     }
 
+    /** How much of what the listing asks for the person has: three parts skills, one part years. Null when it names fewer than three skills. */
+    static Integer percent(int have, int asked, Integer years, double mine) {
+        if (asked < 3) return null;
+        double y = years == null ? 0.8 : years <= mine ? 1 : Math.max(0, 1 - (years - mine) / 3);
+        return (int) Math.round(75.0 * have / asked + 25 * y);
+    }
+
+    static boolean wanted(String title, String place, Settings s) {
+        return s.titleAllow().stream().anyMatch(w -> has(w, title)) && s.titleBlock().stream().noneMatch(w -> has(w, title)) && s.locations().stream().anyMatch(w -> has(w, place));
+    }
+
     private static final Pattern PAY = Pattern.compile("(\\d{1,3}(?:\\.\\d)?)\\s*(?:LPA|lakhs?)?\\s*(?:-|–|—|to)\\s*(\\d{1,3}(?:\\.\\d)?)\\s*(?:LPA|lakhs?|lacs?)\\b", Pattern.CASE_INSENSITIVE);
     /** The yearly pay in lakhs when the listing states it, as "22 to 30 LPA". */
     static String pay(String text) {

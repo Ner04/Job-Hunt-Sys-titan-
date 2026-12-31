@@ -27,4 +27,11 @@ class MatcherTest {
     }
 
     @Test void boardTextIsPlain() { assertEquals("Java & SQL\n• 4+ years", Boards.text("&lt;p&gt;Java &amp;amp; SQL&lt;/p&gt;&lt;ul&gt;&lt;li&gt;4+ years&lt;/li&gt;&lt;/ul&gt;")); }
+
+    @Test void scoresHowWellAJobMatches() {
+        assertEquals(100, Matcher.percent(5, 5, 3, 4.3));
+        assertEquals(50, Matcher.percent(1, 3, 2, 4.3));
+        assertEquals(75, Matcher.percent(4, 4, 8, 4.3));
+        assertNull(Matcher.percent(1, 2, null, 4.3), "too little to go on");
+    }
 }
